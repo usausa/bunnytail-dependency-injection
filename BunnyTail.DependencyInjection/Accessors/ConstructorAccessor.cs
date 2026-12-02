@@ -42,9 +42,10 @@ internal sealed class ConstructorAccessor : ServiceAccessor
         };
 
         // Property injection
-        foreach (ref readonly var injection in properties.AsSpan())
+        var injections = properties;
+        for (var i = 0; i < injections.Length; i++)
         {
-            injection.Setter.Invoke(instance, injection.Plan.Resolve(scope));
+            injections[i].Setter.Invoke(instance, injections[i].Plan.Resolve(scope));
         }
 
         // Initialization
