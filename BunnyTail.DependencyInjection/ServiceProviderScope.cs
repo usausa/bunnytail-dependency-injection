@@ -2,6 +2,7 @@ namespace BunnyTail.DependencyInjection;
 
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 using BunnyTail.DependencyInjection.Internal;
 
@@ -19,13 +20,15 @@ public sealed class ServiceProviderScope :
 {
     private static readonly object NullSentinel = new();
 
+    private const int MaxLinearDeduplicationCount = 64;
+
     private readonly GeneratedServiceProvider provider;
 
     private ServiceRegistry registry;
 
     private object?[] slots = [];
 
-    private List<object>? disposables;
+    private List<object?>? disposables;
 
     private bool disposed;
 
@@ -211,7 +214,7 @@ public sealed class ServiceProviderScope :
 
     public void Dispose()
     {
-        List<object>? toDispose;
+        List<object?>? toDispose;
         lock (Sync)
         {
             if (disposed)
@@ -230,51 +233,143 @@ public sealed class ServiceProviderScope :
             return;
         }
 
-        for (var i = toDispose.Count - 1; i >= 0; i--)
+        if (toDispose.Count > 1)
         {
-            if (toDispose[i] is IDisposable disposable)
+            DeduplicateDisposables(CollectionsMarshal.AsSpan(toDispose));
+        }
+
+        DisposeFrom(toDispose, toDispose.Count - 1);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        List<object?>? toDispose;
+        lock (Sync)
+        {
+            if (disposed)
             {
-                disposable.Dispose();
+                return default;
             }
-            else
+
+            disposed = true;
+            registry = ServiceRegistry.DisposedSentinel;
+            toDispose = disposables;
+            disposables = null;
+        }
+
+        if (toDispose is null)
+        {
+            return default;
+        }
+
+        if (toDispose.Count > 1)
+        {
+            DeduplicateDisposables(CollectionsMarshal.AsSpan(toDispose));
+        }
+
+        return DisposeFromAsync(toDispose, toDispose.Count - 1);
+    }
+
+    private static void DeduplicateDisposables(Span<object?> span)
+    {
+        if (span.Length > MaxLinearDeduplicationCount)
+        {
+            var seen = new HashSet<object>(span.Length, ReferenceEqualityComparer.Instance);
+            for (var i = 0; i < span.Length; i++)
             {
-#pragma warning disable CA1065
-                throw new InvalidOperationException($"'{toDispose[i].GetType()}' type only implements IAsyncDisposable. Use DisposeAsync to dispose the container.");
-#pragma warning restore CA1065
+                var value = span[i];
+                if (value is null)
+                {
+                    continue;
+                }
+
+                if (!seen.Add(value))
+                {
+                    span[i] = null;
+                }
+            }
+        }
+        else
+        {
+            for (var i = 0; i < span.Length; i++)
+            {
+                var value = span[i];
+                if (value is null)
+                {
+                    continue;
+                }
+
+                for (var j = i + 1; j < span.Length; j++)
+                {
+                    if (ReferenceEquals(value, span[j]))
+                    {
+                        span[j] = null;
+                    }
+                }
             }
         }
     }
 
-    public async ValueTask DisposeAsync()
+    private static void DisposeFrom(List<object?> list, int start)
     {
-        List<object>? toDispose;
-        lock (Sync)
+        var i = start;
+        try
         {
-            if (disposed)
+            for (; i >= 0; i--)
             {
-                return;
+                var value = list[i];
+                if (value is null)
+                {
+                    continue;
+                }
+
+                if (value is IDisposable disposable)
+                {
+                    disposable.Dispose();
+                }
+                else
+                {
+                    throw new InvalidOperationException($"'{value.GetType()}' type only implements IAsyncDisposable. Use DisposeAsync to dispose the container.");
+                }
             }
-
-            disposed = true;
-            registry = ServiceRegistry.DisposedSentinel;
-            toDispose = disposables;
-            disposables = null;
         }
-
-        if (toDispose is null)
+        finally
         {
-            return;
-        }
-
-        for (var i = toDispose.Count - 1; i >= 0; i--)
-        {
-            if (toDispose[i] is IAsyncDisposable asyncDisposable)
+            if (i >= 0)
             {
-                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                DisposeFrom(list, i - 1);
             }
-            else
+        }
+    }
+
+    private static async ValueTask DisposeFromAsync(List<object?> list, int start)
+    {
+        var i = start;
+        try
+        {
+            for (; i >= 0; i--)
             {
-                ((IDisposable)toDispose[i]).Dispose();
+                var value = list[i];
+                if (value is null)
+                {
+                    continue;
+                }
+
+                if (value is IAsyncDisposable asyncDisposable)
+                {
+                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    ((IDisposable)value).Dispose();
+                }
+            }
+        }
+        finally
+        {
+            if (i >= 0)
+            {
+                await DisposeFromAsync(list, i - 1).ConfigureAwait(false);
             }
         }
     }

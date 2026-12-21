@@ -424,6 +424,240 @@ public sealed class DisposableTrackingTests
 
         Assert.Equal(0, ((ForwardTransientComponent)instance).DisposeCount);
     }
+
+    [Fact]
+    public void RootDisposeDisposesAllWhenOneThrows()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton("first", static (_, _) => new TestDisposable());
+        services.AddKeyedSingleton("failing", static (_, _) => new TestDisposable(static () => throw new InvalidOperationException()));
+        services.AddKeyedSingleton("last", static (_, _) => new TestDisposable());
+        var provider = services.BuildGeneratedServiceProvider();
+        var first = provider.GetRequiredKeyedService<TestDisposable>("first");
+        var failing = provider.GetRequiredKeyedService<TestDisposable>("failing");
+        var last = provider.GetRequiredKeyedService<TestDisposable>("last");
+
+        Assert.Throws<InvalidOperationException>(provider.Dispose);
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, failing.DisposeCount);
+        Assert.Equal(1, last.DisposeCount);
+    }
+
+    [Fact]
+    public async Task RootDisposeAsyncDisposesAllWhenOneThrows()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedSingleton("first", static (_, _) => new TestDisposable());
+        services.AddKeyedSingleton("failing", static (_, _) => new TestDisposable(static () => throw new InvalidOperationException()));
+        services.AddKeyedSingleton("last", static (_, _) => new TestDisposable());
+        var provider = services.BuildGeneratedServiceProvider();
+        var first = provider.GetRequiredKeyedService<TestDisposable>("first");
+        var failing = provider.GetRequiredKeyedService<TestDisposable>("failing");
+        var last = provider.GetRequiredKeyedService<TestDisposable>("last");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.DisposeAsync().AsTask());
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, failing.DisposeCount);
+        Assert.Equal(1, last.DisposeCount);
+    }
+
+    [Fact]
+    public void ScopeDisposeDisposesAllWhenOneThrows()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedScoped("first", static (_, _) => new TestDisposable());
+        services.AddKeyedScoped("failing", static (_, _) => new TestDisposable(static () => throw new InvalidOperationException()));
+        services.AddKeyedScoped("last", static (_, _) => new TestDisposable());
+        using var provider = services.BuildGeneratedServiceProvider();
+        var scope = provider.CreateScope();
+        var first = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("first");
+        var failing = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("failing");
+        var last = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("last");
+
+        Assert.Throws<InvalidOperationException>(scope.Dispose);
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, failing.DisposeCount);
+        Assert.Equal(1, last.DisposeCount);
+    }
+
+    [Fact]
+    public async Task ScopeDisposeAsyncDisposesAllWhenOneThrows()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedScoped("first", static (_, _) => new TestDisposable());
+        services.AddKeyedScoped("failing", static (_, _) => new TestDisposable(static () => throw new InvalidOperationException()));
+        services.AddKeyedScoped("last", static (_, _) => new TestDisposable());
+        await using var provider = services.BuildGeneratedServiceProvider();
+        var scope = ((IServiceProvider)provider).CreateAsyncScope();
+        var first = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("first");
+        var failing = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("failing");
+        var last = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("last");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => scope.DisposeAsync().AsTask());
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, failing.DisposeCount);
+        Assert.Equal(1, last.DisposeCount);
+    }
+
+    [Fact]
+    public void ScopeDisposeThrowsExceptionOfLastDisposed()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedScoped("first", static (_, _) => new TestDisposable(static () => throw new NotSupportedException()));
+        services.AddKeyedScoped("last", static (_, _) => new TestDisposable(static () => throw new InvalidOperationException()));
+        using var provider = services.BuildGeneratedServiceProvider();
+        var scope = provider.CreateScope();
+        var first = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("first");
+        var last = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("last");
+
+        Assert.Throws<NotSupportedException>(scope.Dispose);
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, last.DisposeCount);
+    }
+
+    [Fact]
+    public async Task ScopeDisposeAsyncThrowsExceptionOfLastDisposed()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedScoped("first", static (_, _) => new TestDisposable(static () => throw new NotSupportedException()));
+        services.AddKeyedScoped("last", static (_, _) => new TestDisposable(static () => throw new InvalidOperationException()));
+        await using var provider = services.BuildGeneratedServiceProvider();
+        var scope = ((IServiceProvider)provider).CreateAsyncScope();
+        var first = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("first");
+        var last = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("last");
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => scope.DisposeAsync().AsTask());
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, last.DisposeCount);
+    }
+
+    [Fact]
+    public void ScopeDisposeThrowsForAsyncOnlyServiceAndDisposesOthers()
+    {
+        var services = new ServiceCollection();
+        services.AddKeyedScoped("first", static (_, _) => new TestDisposable());
+        services.AddKeyedScoped("asyncOnly", static (_, _) => new AsyncOnlyDisposable());
+        services.AddKeyedScoped("last", static (_, _) => new TestDisposable());
+        using var provider = services.BuildGeneratedServiceProvider();
+        var scope = provider.CreateScope();
+        var first = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("first");
+        _ = scope.ServiceProvider.GetRequiredKeyedService<AsyncOnlyDisposable>("asyncOnly");
+        var last = scope.ServiceProvider.GetRequiredKeyedService<TestDisposable>("last");
+
+        Assert.Throws<InvalidOperationException>(scope.Dispose);
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, last.DisposeCount);
+    }
+
+    [Fact]
+    public void SingletonAliasedByFactoryIsDisposedOnce()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TrackingDisposable>();
+        services.AddSingleton<IDisposable>(static sp => sp.GetRequiredService<TrackingDisposable>());
+        var provider = services.BuildGeneratedServiceProvider();
+
+        var alias = provider.GetRequiredService<IDisposable>();
+        var instance = provider.GetRequiredService<TrackingDisposable>();
+        provider.Dispose();
+
+        Assert.Same(instance, alias);
+        Assert.Equal(1, instance.DisposeCount);
+    }
+
+    [Fact]
+    public async Task SingletonAliasedByFactoryIsDisposedOnceByDisposeAsync()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<TrackingDisposable>();
+        services.AddSingleton<IDisposable>(static sp => sp.GetRequiredService<TrackingDisposable>());
+        var provider = services.BuildGeneratedServiceProvider();
+
+        var alias = provider.GetRequiredService<IDisposable>();
+        var instance = provider.GetRequiredService<TrackingDisposable>();
+        await provider.DisposeAsync();
+
+        Assert.Same(instance, alias);
+        Assert.Equal(1, instance.DisposeCount);
+    }
+
+    [Fact]
+    public void ScopedAliasedByFactoryIsDisposedOnce()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ScopedTrackingDisposable>();
+        services.AddScoped<IDisposable>(static sp => sp.GetRequiredService<ScopedTrackingDisposable>());
+        using var provider = services.BuildGeneratedServiceProvider();
+        var scope = provider.CreateScope();
+
+        var alias = scope.ServiceProvider.GetRequiredService<IDisposable>();
+        var instance = scope.ServiceProvider.GetRequiredService<ScopedTrackingDisposable>();
+        scope.Dispose();
+
+        Assert.Same(instance, alias);
+        Assert.Equal(1, instance.DisposeCount);
+    }
+
+    [Fact]
+    public void ManyDuplicateCapturesAreDisposedOnce()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<ScopedTrackingDisposable>();
+        services.AddTransient<IDisposable>(static sp => sp.GetRequiredService<ScopedTrackingDisposable>());
+        services.AddTransient<TrackingDisposable>();
+        using var provider = services.BuildGeneratedServiceProvider();
+        var scope = provider.CreateScope();
+
+        var transients = new TrackingDisposable[40];
+        for (var i = 0; i < transients.Length; i++)
+        {
+            _ = scope.ServiceProvider.GetRequiredService<IDisposable>();
+            transients[i] = scope.ServiceProvider.GetRequiredService<TrackingDisposable>();
+        }
+
+        var instance = scope.ServiceProvider.GetRequiredService<ScopedTrackingDisposable>();
+        scope.Dispose();
+
+        Assert.Equal(1, instance.DisposeCount);
+        Assert.All(transients, static x => Assert.Equal(1, x.DisposeCount));
+    }
+
+    private sealed class TestDisposable : IDisposable, IAsyncDisposable
+    {
+        private readonly Action? onDispose;
+
+        public int DisposeCount { get; private set; }
+
+        public TestDisposable(Action? onDispose = null)
+        {
+            this.onDispose = onDispose;
+        }
+
+        public void Dispose()
+        {
+            DisposeCount++;
+            onDispose?.Invoke();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Task.Yield();
+            DisposeCount++;
+            onDispose?.Invoke();
+        }
+    }
+
+    private sealed class AsyncOnlyDisposable : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => default;
+    }
 }
 
 public sealed class TrackingDisposable : IDisposable
