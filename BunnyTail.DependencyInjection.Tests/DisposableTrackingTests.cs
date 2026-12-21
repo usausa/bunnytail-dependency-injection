@@ -207,6 +207,55 @@ public sealed class DisposableTrackingTests
         Assert.Equal(0, ((TrackingForwardComponent)instance).DisposeCount);
     }
 
+    [Fact]
+    public void SingletonForwardedToInterfaceIsDisposedOnce()
+    {
+        var provider = CreateGeneratedProvider();
+
+        var instance = provider.GetRequiredService<IForwardSingletonProbe>();
+        var self = provider.GetRequiredService<ForwardSingletonComponent>();
+        provider.Dispose();
+
+        Assert.Same(self, instance);
+        Assert.Equal(1, self.DisposeCount);
+    }
+
+    [Fact]
+    public void ScopedForwardedToInterfaceIsDisposedOnce()
+    {
+        using var provider = CreateGeneratedProvider();
+        var scope = provider.CreateScope();
+
+        var instance = scope.ServiceProvider.GetRequiredService<IForwardScopedProbe>();
+        var self = scope.ServiceProvider.GetRequiredService<ForwardScopedComponent>();
+        scope.Dispose();
+
+        Assert.Same(self, instance);
+        Assert.Equal(1, self.DisposeCount);
+    }
+
+    [Fact]
+    public void TransientForwardedToInterfaceIsDisposedOnce()
+    {
+        var provider = CreateGeneratedProvider();
+
+        var instance = provider.GetRequiredService<IForwardTransientProbe>();
+        provider.Dispose();
+
+        Assert.Equal(1, ((ForwardTransientComponent)instance).DisposeCount);
+    }
+
+    [Fact]
+    public void ConventionForwardedToInterfaceIsDisposedOnce()
+    {
+        var provider = new ServiceCollection().AddConventionServices().BuildGeneratedServiceProvider();
+
+        var instance = provider.GetRequiredService<IForwardConventionProbe>();
+        provider.Dispose();
+
+        Assert.Equal(1, ((ForwardConventionService)instance).DisposeCount);
+    }
+
     //--------------------------------------------------------------------------------
     // Add overloads
     //--------------------------------------------------------------------------------
@@ -334,6 +383,47 @@ public sealed class DisposableTrackingTests
         // Assert
         Assert.Equal(1, instance.DisposeCount);
     }
+
+    [Fact]
+    public void ImplementationTypeOverrideAppliesToForwarding()
+    {
+        var provider = CreateGeneratedProvider(static o =>
+        {
+            o.TrackTransientDisposables = false;
+            o.EnableTracking(typeof(ForwardTransientComponent));
+        });
+
+        var instance = provider.GetRequiredService<IForwardTransientProbe>();
+        provider.Dispose();
+
+        Assert.Equal(1, ((ForwardTransientComponent)instance).DisposeCount);
+    }
+
+    [Fact]
+    public void ImplementationTypeDisableAppliesToForwarding()
+    {
+        var provider = CreateGeneratedProvider(static o => o.DisableTracking(typeof(ForwardTransientComponent)));
+
+        var instance = provider.GetRequiredService<IForwardTransientProbe>();
+        provider.Dispose();
+
+        Assert.Equal(0, ((ForwardTransientComponent)instance).DisposeCount);
+    }
+
+    [Fact]
+    public void InterfaceTypeOverrideIsNotAppliedToForwarding()
+    {
+        var provider = CreateGeneratedProvider(static o =>
+        {
+            o.TrackTransientDisposables = false;
+            o.EnableTracking(typeof(IForwardTransientProbe));
+        });
+
+        var instance = provider.GetRequiredService<IForwardTransientProbe>();
+        provider.Dispose();
+
+        Assert.Equal(0, ((ForwardTransientComponent)instance).DisposeCount);
+    }
 }
 
 public sealed class TrackingDisposable : IDisposable
@@ -377,6 +467,45 @@ public interface ITrackingForwardProbe;
 
 [Transient(Tracking = DisposableTracking.Disabled, WithInterfaces = true)]
 public sealed class TrackingForwardComponent : ITrackingForwardProbe, IDisposable
+{
+    public int DisposeCount { get; private set; }
+
+    public void Dispose() => DisposeCount++;
+}
+
+public interface IForwardSingletonProbe;
+
+[Singleton(WithInterfaces = true)]
+public sealed class ForwardSingletonComponent : IForwardSingletonProbe, IDisposable
+{
+    public int DisposeCount { get; private set; }
+
+    public void Dispose() => DisposeCount++;
+}
+
+public interface IForwardScopedProbe;
+
+[Scoped(WithInterfaces = true)]
+public sealed class ForwardScopedComponent : IForwardScopedProbe, IDisposable
+{
+    public int DisposeCount { get; private set; }
+
+    public void Dispose() => DisposeCount++;
+}
+
+public interface IForwardTransientProbe;
+
+[Transient(WithInterfaces = true)]
+public sealed class ForwardTransientComponent : IForwardTransientProbe, IDisposable
+{
+    public int DisposeCount { get; private set; }
+
+    public void Dispose() => DisposeCount++;
+}
+
+public interface IForwardConventionProbe;
+
+public sealed class ForwardConventionService : IForwardConventionProbe, IDisposable
 {
     public int DisposeCount { get; private set; }
 

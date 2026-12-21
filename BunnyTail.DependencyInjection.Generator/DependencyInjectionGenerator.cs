@@ -40,6 +40,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     private const string TypeActivatorName = "BunnyTail.DependencyInjection.ITypeActivator";
     private const string SetsRequiredMembersAttributeName = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
     private const string ServiceLifetimeName = "Microsoft.Extensions.DependencyInjection.ServiceLifetime";
+    private const string ForwardingServiceDescriptorName = "BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor";
 
     private const string GeneratedComponentsHintName = "GeneratedComponents.g.cs";
 
@@ -47,6 +48,8 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
     private const string ServiceCollectionExtensionsReference = "global::" + ServiceCollectionExtensionsName;
     private const string TrackingServiceCollectionExtensionsReference = "global::" + TrackingServiceCollectionExtensionsName;
+    private const string ForwardingServiceDescriptorReference = "global::" + ForwardingServiceDescriptorName;
+    private const string ServiceLifetimeReference = "global::" + ServiceLifetimeName;
 
     private static readonly SymbolDisplayFormat KeyFormat =
         SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.ExpandValueTuple);
@@ -3303,14 +3306,13 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         foreach (var interfaceType in component.Interfaces)
         {
-            builder.Indent().Append(extensions).Append(".Add").Append(component.Lifetime).Append('<').Append(interfaceType.Name).Append(">(services, static provider => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredService<").Append(implementationType).Append(">()");
-            if (tracking is not null)
-            {
-                builder.Append(", ").Append(tracking);
-            }
-
-            builder.Append(");").NewLine();
+            EmitForwardingRegistration(builder, "services", component.Lifetime, interfaceType.Name, implementationType);
         }
+    }
+
+    private static void EmitForwardingRegistration(SourceBuilder builder, string services, string lifetime, string serviceType, string implementationType)
+    {
+        builder.Indent().Append(services).Append(".Add(new ").Append(ForwardingServiceDescriptorReference).Append("(typeof(").Append(serviceType).Append("), static provider => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredService<").Append(implementationType).Append(">(), ").Append(ServiceLifetimeReference).Append('.').Append(lifetime).Append("));").NewLine();
     }
 
     // TODO
@@ -3389,7 +3391,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
             foreach (var interfaceType in candidate.Interfaces)
             {
-                builder.Indent().Append(ServiceCollectionExtensionsReference).Append(".Add").Append(pattern.Lifetime).Append('<').Append(interfaceType.Name).Append(">(").Append(services).Append(", static provider => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredService<").Append(implementationType).Append(">());").NewLine();
+                EmitForwardingRegistration(builder, services, pattern.Lifetime, interfaceType.Name, implementationType);
             }
         }
 

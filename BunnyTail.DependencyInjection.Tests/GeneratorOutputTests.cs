@@ -222,7 +222,7 @@ public sealed class GeneratorOutputTests
         var generated = result.GeneratedSource("Demo_Registrations.g.cs");
 
         Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<global::Demo.FooService>(services);", generated, StringComparison.Ordinal);
-        Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<global::Demo.IFooService>(services, static provider =>", generated, StringComparison.Ordinal);
+        Assert.Contains("services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::Demo.IFooService), static provider =>", generated, StringComparison.Ordinal);
         Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped<global::Demo.PlainService>(services);", generated, StringComparison.Ordinal);
         Assert.DoesNotContain("OtherComponent", generated, StringComparison.Ordinal);
 
@@ -454,7 +454,7 @@ public sealed class GeneratorOutputTests
 
         // Assert
         var components = result.GeneratedSource("GeneratedComponents.g.cs");
-        Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<global::Demo.IKept>(services", components, StringComparison.Ordinal);
+        Assert.Contains("services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::Demo.IKept), static provider =>", components, StringComparison.Ordinal);
         Assert.DoesNotContain("global::Demo.IIgnored", components, StringComparison.Ordinal);
 
         var registrations = result.GeneratedSource("Demo_Registrations.g.cs");

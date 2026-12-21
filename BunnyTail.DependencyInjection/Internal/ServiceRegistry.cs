@@ -482,7 +482,7 @@ internal sealed class ServiceRegistry
         };
 
         // Transient tracking can be disabled per registration or globally. Root/Scoped disposal is always tracked.
-        var trackDisposable = (cache != ResultCache.None) || ResolveTransientTracking(descriptor);
+        var trackDisposable = (descriptor is not ForwardingServiceDescriptor) && ((cache != ResultCache.None) || ResolveTransientTracking(descriptor));
 
         if (!descriptor.IsKeyedService)
         {
