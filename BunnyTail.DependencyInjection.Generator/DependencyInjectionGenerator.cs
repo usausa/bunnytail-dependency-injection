@@ -39,12 +39,13 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     private const string ServiceProviderScopeName = "BunnyTail.DependencyInjection.ServiceProviderScope";
     private const string TypeActivatorName = "BunnyTail.DependencyInjection.ITypeActivator";
     private const string SetsRequiredMembersAttributeName = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
+    private const string ObsoleteAttributeName = "System.ObsoleteAttribute";
     private const string ServiceLifetimeName = "Microsoft.Extensions.DependencyInjection.ServiceLifetime";
     private const string ForwardingServiceDescriptorName = "BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor";
 
     private const string GeneratedComponentsHintName = "GeneratedComponents.g.cs";
 
-    private const string IgnoreInterfaceProperty = "build_property._DependencyInjectionIgnoreInterface";
+    private const string IgnoreInterfaceProperty = "_DependencyInjectionIgnoreInterface";
 
     private const string ServiceCollectionExtensionsReference = "global::" + ServiceCollectionExtensionsName;
     private const string TrackingServiceCollectionExtensionsReference = "global::" + TrackingServiceCollectionExtensionsName;
@@ -142,36 +143,38 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             .Select(static (source, token) => CollectExternalCandidates(source.Left, source.Right, token))
             .WithTrackingName("ExternalCandidates");
 
-        var source = singletonProvider.Collect()
+        var registrationProvider = singletonProvider.Collect()
             .Combine(scopedProvider.Collect())
             .Combine(transientProvider.Collect())
-            .Combine(collectedProvider.Collect())
-            .Combine(methodProvider)
+            .Combine(collectedProvider.Collect());
+        var conventionProvider = methodProvider
             .Combine(candidateProvider)
-            .Combine(generateComponentFactoryProvider.Collect())
-            .Combine(externalCandidatesProvider)
-            .Combine(closedFactoriesProvider)
-            .Combine(assemblyNameProvider)
+            .Combine(externalCandidatesProvider);
+        var factoryProvider = generateComponentFactoryProvider.Collect()
+            .Combine(closedFactoriesProvider);
+        var projectProvider = assemblyNameProvider
             .Combine(referencedModulesProvider)
-            .Combine(ignoreInterfacesProvider)
-            .Select(static (source, _) => new GenerationInput(
-                source.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left,
-                source.Left.Left.Left.Left.Left.Left.Left.Left.Left.Left.Right,
-                source.Left.Left.Left.Left.Left.Left.Left.Left.Left.Right,
-                source.Left.Left.Left.Left.Left.Left.Left.Left.Right,
-                source.Left.Left.Left.Left.Left.Left.Left.Right,
-                source.Left.Left.Left.Left.Left.Left.Right,
-                source.Left.Left.Left.Left.Left.Right,
+            .Combine(ignoreInterfacesProvider);
+
+        var resultProvider = registrationProvider
+            .Combine(conventionProvider)
+            .Combine(factoryProvider.Combine(projectProvider))
+            .Select(static (source, _) => Analyze(new GenerationInput(
+                source.Left.Left.Left.Left.Left,
                 source.Left.Left.Left.Left.Right,
                 source.Left.Left.Left.Right,
                 source.Left.Left.Right,
-                source.Left.Right,
-                source.Right));
+                source.Left.Right.Left.Left,
+                source.Left.Right.Left.Right,
+                source.Right.Left.Left,
+                source.Left.Right.Right,
+                source.Right.Left.Right,
+                source.Right.Right.Left.Left,
+                source.Right.Right.Left.Right,
+                source.Right.Right.Right)));
 
-        var diagnosticsProvider = source.Select(static (input, _) => Analyze(input));
-        var treesProvider = context.CompilationProvider.Select(static (compilation, _) => compilation.SyntaxTrees.ToImmutableArray());
-        context.RegisterSourceOutput(diagnosticsProvider.Combine(treesProvider), static (context, input) => context.ReportDiagnostics(input.Left.Distinct(), input.Right));
-        context.RegisterSourceOutput(source, static (context, input) => Execute(context, input));
+        context.ReportDiagnostics(resultProvider.SelectMany(static (result, _) => result.Diagnostics.Distinct()));
+        context.RegisterSourceOutput(resultProvider.Select(static (result, _) => result.Value), static (context, model) => Execute(context, model));
     }
 
     private static string ToNamespace(string assemblyName) =>
@@ -197,19 +200,19 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
     private static EquatableArray<string> SelectIgnoreInterfaces(AnalyzerConfigOptionsProvider provider)
     {
-        if (!provider.GlobalOptions.TryGetValue(IgnoreInterfaceProperty, out var value) || String.IsNullOrWhiteSpace(value))
+        if (provider.GlobalOptions.GetBase64BuildProperty(IgnoreInterfaceProperty) is not { Length: > 0 } value)
         {
             return [];
         }
 
-        var names = Uri.UnescapeDataString(value).Split(',', ';')
+        var names = value.Split(',', ';')
             .Select(static x => x.Trim())
             .Where(static x => x.Length > 0)
             .ToArray();
         return [with(names)];
     }
 
-    private static IncrementalValuesProvider<Result<ComponentModel>> CreateComponentProvider(IncrementalGeneratorInitializationContext context, string attributeName, string lifetime) =>
+    private static IncrementalValuesProvider<Result<ComponentTargetModel>> CreateComponentProvider(IncrementalGeneratorInitializationContext context, string attributeName, string lifetime) =>
         context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 attributeName,
@@ -226,45 +229,111 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     private static bool IsObsoleteError(ISymbol symbol) =>
         symbol.IsObsolete(out var isError) && isError;
 
-    private static bool IsReferable(INamedTypeSymbol symbol, Compilation compilation)
+    private static bool IsObsoleteErrorClass(INamedTypeSymbol symbol) =>
+        CanBeObsoleteClass(symbol, isError: true) && IsObsoleteError(symbol);
+
+    private static bool IsObsoleteErrorSetter(IPropertySymbol property, IMethodSymbol setter)
     {
-        for (var type = symbol; type is not null; type = type.ContainingType)
+        var canBeObsolete = property.HasAttribute(ObsoleteAttributeName);
+        for (var current = property; !canBeObsolete && (current is not null); current = current.OverriddenProperty)
         {
-            if (type.IsFileLocal || ((type.ContainingType is { } containing) && ContainsTypeParameter(containing)))
+            canBeObsolete = CanHaveAttribute(current, static x => HasObsoleteAttribute(x, isError: true));
+        }
+
+        return canBeObsolete && IsObsoleteError(setter);
+    }
+
+    private static bool CanHaveAttribute(IPropertySymbol property, Func<PropertyDeclarationSyntax, bool> predicate)
+    {
+        foreach (var reference in property.DeclaringSyntaxReferences)
+        {
+            if ((reference.GetSyntax() is PropertyDeclarationSyntax declaration) && !declaration.Modifiers.Any(SyntaxKind.PartialKeyword) && !predicate(declaration))
             {
                 return false;
             }
         }
 
-        return compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly);
+        return true;
     }
 
-    private static bool IsDefinedEnumValue(TypedConstant constant)
+    private static bool CanBeObsoleteClass(INamedTypeSymbol symbol, bool isError) =>
+        symbol.HasAttribute(ObsoleteAttributeName) ||
+        ((symbol.ContainingType is { } containingType) && CanBeObsolete(containingType, isError));
+
+    private static bool CanBeObsolete(INamedTypeSymbol symbol, bool isError)
     {
-        if ((constant.Type is not INamedTypeSymbol { TypeKind: TypeKind.Enum } type) || (constant.Value is null))
+        for (var type = symbol; type is not null; type = type.ContainingType)
+        {
+            var references = type.DeclaringSyntaxReferences;
+            if (references.IsEmpty)
+            {
+                return type.IsObsolete();
+            }
+
+            foreach (var reference in references)
+            {
+                if ((reference.GetSyntax() is MemberDeclarationSyntax declaration) && HasObsoleteAttribute(declaration.AttributeLists, isError))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasObsoleteAttribute(PropertyDeclarationSyntax declaration, bool isError)
+    {
+        if (HasObsoleteAttribute(declaration.AttributeLists, isError))
         {
             return true;
         }
 
-        var value = Convert.ToInt64(constant.Value, System.Globalization.CultureInfo.InvariantCulture);
-        var flags = type.HasAttribute("System.FlagsAttribute");
-        var all = 0L;
-        foreach (var member in type.GetMembers())
+        if (declaration.AccessorList is { } accessorList)
         {
-            if ((member is IFieldSymbol { HasConstantValue: true } field) && (field.ConstantValue is not null))
+            foreach (var accessor in accessorList.Accessors)
             {
-                var bits = Convert.ToInt64(field.ConstantValue, System.Globalization.CultureInfo.InvariantCulture);
-                if (bits == value)
+                if (HasObsoleteAttribute(accessor.AttributeLists, isError))
                 {
                     return true;
                 }
-
-                all |= bits;
             }
         }
 
-        return flags && ((value & ~all) == 0);
+        return false;
     }
+
+    private static bool HasObsoleteAttribute(SyntaxList<AttributeListSyntax> attributeLists, bool isError)
+    {
+        foreach (var attributeList in attributeLists)
+        {
+            foreach (var attribute in attributeList.Attributes)
+            {
+                if ((SelectSimpleName(attribute.Name) is "Obsolete" or "ObsoleteAttribute") && (!isError || CanBeError(attribute)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string? SelectSimpleName(NameSyntax name) =>
+        name switch
+        {
+            QualifiedNameSyntax qualifiedName => qualifiedName.Right.Identifier.ValueText,
+            AliasQualifiedNameSyntax aliasQualifiedName => aliasQualifiedName.Name.Identifier.ValueText,
+            SimpleNameSyntax simpleName => simpleName.Identifier.ValueText,
+            _ => null
+        };
+
+    private static bool CanBeError(AttributeSyntax attribute) =>
+        attribute.ArgumentList?.Arguments.Count(static x => (x.NameEquals is null) && !x.Expression.IsKind(SyntaxKind.FalseLiteralExpression)) > 1;
+
+    private static bool IsReferable(INamedTypeSymbol symbol, Compilation compilation) =>
+        ((symbol.ContainingType is not { } containing) || !ContainsTypeParameter(containing)) &&
+        symbol.CanBeNamedWithin(compilation.Assembly, compilation);
 
     private static Regex? CreateRegex(string pattern)
     {
@@ -282,7 +351,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     // Parser : shared factory analysis
     // ------------------------------------------------------------
 
-    private static FactoryModel CreateFactoryModel(INamedTypeSymbol symbol, IAssemblySymbol compilationAssembly)
+    private static FactoryModel CreateFactoryModel(INamedTypeSymbol symbol, Compilation compilation)
     {
         var implementationType = ToKey(symbol);
 
@@ -312,12 +381,18 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             for (var i = 0; i < constructor.Parameters.Length; i++)
             {
                 var parameter = constructor.Parameters[i];
-                var (key, name, kind, keyLiteral, inCompilation, isValueType) = CreateDependencyModel(parameter.Type, parameter.GetAttributes(), compilationAssembly);
-                parameters[i] = new ParameterModel(key, name, inCompilation, isValueType, parameter.HasExplicitDefaultValue, kind, keyLiteral);
+                var (key, name, kind, keyLiteral, inCompilation, isValueType) = CreateDependencyModel(parameter.Type, parameter.GetAttributes(), compilation);
+                parameters[i] = new ParameterModel(key, name, SelectTypeOfExpression(parameter.Type), inCompilation, isValueType, parameter.HasExplicitDefaultValue, kind, keyLiteral);
 
                 // 既定値付き引数は生成ファクトリ不可 (GetRequiredService と挙動が変わるため互換経路へ)
                 // Parameters with default values disqualify the generated factory (behavior differs from GetRequiredService; runtime path is used).
                 if (parameter.HasExplicitDefaultValue)
+                {
+                    eligibleUnkeyed = false;
+                    eligibleKeyed = false;
+                }
+
+                if ((kind == DependencyKinds.KeyedExplicit) && (keyLiteral is null))
                 {
                     eligibleUnkeyed = false;
                     eligibleKeyed = false;
@@ -341,12 +416,13 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         var invalidInjectProperties = new List<string>();
         foreach (var property in GetPublicProperties(symbol))
         {
-            if (property.IsStatic || !HasAttribute(property.GetAttributes(), InjectAttributeName))
+            if (property.IsStatic || (FindInjectAttribute(property) is not { } inject))
             {
                 continue;
             }
 
-            if ((property.SetMethod is null) || (property.SetMethod.DeclaredAccessibility != Accessibility.Public))
+            var setter = property.GetOwnOrInheritedSetMethod();
+            if ((setter is null) || (setter.DeclaredAccessibility != Accessibility.Public))
             {
                 invalidInjectProperties.Add(property.Name);
                 eligibleUnkeyed = false;
@@ -354,26 +430,30 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (IsObsoleteError(property))
+            if (IsObsoleteErrorSetter(property, setter))
             {
                 eligibleUnkeyed = false;
                 eligibleKeyed = false;
             }
 
-            var (key, name, kind, keyLiteral, inCompilation, isValueType) = CreateDependencyModel(property.Type, property.GetAttributes(), compilationAssembly);
+            var (key, name, kind, keyLiteral, inCompilation, isValueType) = CreateDependencyModel(property.Type, [], compilation);
 
             // MEDI の [FromKeyedServices] / [ServiceKey] は Parameter 限定でプロパティには付けられないため、
             // キーは [Inject(Key = ...)] から読む。リテラルキーは解決中のキーを必要としないので適格は落とさない
             // MEDI's [FromKeyedServices] / [ServiceKey] are parameter only, so the key is read from [Inject(Key = ...)].
             // A literal key needs no resolving key, so neither eligibility flag drops.
-            var injectKey = SelectInjectKey(property.GetAttributes());
-            if (injectKey is not null)
+            if (SelectInjectKey(inject) is { } injectKey)
             {
                 kind = DependencyKinds.KeyedExplicit;
-                keyLiteral = injectKey;
+                keyLiteral = SelectKeyLiteral(injectKey, compilation);
+                if (keyLiteral is null)
+                {
+                    eligibleUnkeyed = false;
+                    eligibleKeyed = false;
+                }
             }
 
-            injectProperties.Add(new PropertyModel(property.Name, key, name, inCompilation, isValueType, kind, keyLiteral));
+            injectProperties.Add(new PropertyModel(property.Name, key, name, SelectTypeOfExpression(property.Type), inCompilation, isValueType, kind, keyLiteral));
         }
 
         if ((constructor is not null) &&
@@ -439,6 +519,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         return new FactoryModel(
             implementationType,
             ToName(symbol),
+            constructor is not null,
             eligibleUnkeyed,
             eligibleKeyed,
             ambiguous,
@@ -476,6 +557,36 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         }
     }
 
+    private static AttributeData? FindInjectAttribute(IPropertySymbol property)
+    {
+        var attribute = property.FindAttribute(InjectAttributeName);
+        for (var current = property.OverriddenProperty; (attribute is null) && (current is not null); current = current.OverriddenProperty)
+        {
+            if (CanHaveAttribute(current, HasInjectAttribute))
+            {
+                attribute = current.FindAttribute(InjectAttributeName);
+            }
+        }
+
+        return attribute;
+    }
+
+    private static bool HasInjectAttribute(PropertyDeclarationSyntax declaration)
+    {
+        foreach (var attributeList in declaration.AttributeLists)
+        {
+            foreach (var attribute in attributeList.Attributes)
+            {
+                if (SelectSimpleName(attribute.Name) is "Inject" or "InjectAttribute")
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static bool HasRequiredMemberOtherThan(INamedTypeSymbol symbol, List<PropertyModel> injectProperties)
     {
         for (var type = symbol; type is not null; type = type.BaseType)
@@ -511,11 +622,11 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     }
 
     // TODO
-    private static (string Key, string Name, int Kind, string? KeyLiteral, bool InCompilation, bool IsValueType) CreateDependencyModel(ITypeSymbol type, ImmutableArray<AttributeData> attributes, IAssemblySymbol compilationAssembly)
+    private static (string Key, string Name, int Kind, string? KeyLiteral, bool InCompilation, bool IsValueType) CreateDependencyModel(ITypeSymbol type, ImmutableArray<AttributeData> attributes, Compilation compilation)
     {
         var key = ToKey(type);
         var name = ToName(type.IsReferenceType ? type.WithNullableAnnotation(NullableAnnotation.NotAnnotated) : type);
-        var inCompilation = SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilationAssembly);
+        var inCompilation = SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly);
         var isValueType = type.IsValueType;
 
         foreach (var attribute in attributes)
@@ -528,42 +639,58 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
             if (attributeName == FromKeyedServicesAttributeName)
             {
+                if (attribute.AttributeConstructor is null)
+                {
+                    return (key, name, DependencyKinds.KeyedExplicit, null, inCompilation, isValueType);
+                }
+
                 if (attribute.ConstructorArguments.Length == 0)
                 {
                     return (key, name, DependencyKinds.KeyedInherit, null, inCompilation, isValueType);
                 }
 
                 var argument = attribute.ConstructorArguments[0];
-                if (argument.IsNull)
+                if (IsNullKey(argument))
                 {
                     // [FromKeyedServices(null)] = 非 keyed 解決 / resolves non-keyed
                     return (key, name, DependencyKinds.Service, null, inCompilation, isValueType);
                 }
 
-                return (key, name, DependencyKinds.KeyedExplicit, argument.ToCSharpExpression(), inCompilation, isValueType);
+                return (key, name, DependencyKinds.KeyedExplicit, SelectKeyLiteral(argument, compilation), inCompilation, isValueType);
             }
         }
 
         return (key, name, DependencyKinds.Service, null, inCompilation, isValueType);
     }
 
+    private static bool IsNullKey(TypedConstant key) =>
+        key.IsNull && (key.Kind != TypedConstantKind.Error);
+
+    private static string? SelectKeyLiteral(TypedConstant key, Compilation compilation)
+    {
+        var type = key.Kind switch
+        {
+            TypedConstantKind.Enum => key.Type,
+            TypedConstantKind.Type => key.Value as ITypeSymbol,
+            _ => null
+        };
+        return (type is null) || type.CanBeNamedWithin(compilation.Assembly, compilation) ? key.ToCSharpExpression() : null;
+    }
+
+    private static string? SelectTypeOfExpression(ITypeSymbol type) =>
+        (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) && (nullable.TypeArguments[0].TypeKind == TypeKind.Error)
+            ? type.ToTypeOfExpression()
+            : null;
+
     // [Inject(Key = ...)] のキーリテラルを取り出す (未指定または null なら非 keyed 解決)
     // Extracts the key literal of [Inject(Key = ...)] (unspecified or null resolves non-keyed).
-    private static string? SelectInjectKey(ImmutableArray<AttributeData> attributes)
+    private static TypedConstant? SelectInjectKey(AttributeData attribute)
     {
-        foreach (var attribute in attributes)
+        foreach (var argument in attribute.NamedArguments)
         {
-            if (attribute.AttributeClass?.ToDisplayString() != InjectAttributeName)
+            if ((argument.Key == "Key") && !IsNullKey(argument.Value))
             {
-                continue;
-            }
-
-            foreach (var argument in attribute.NamedArguments)
-            {
-                if ((argument.Key == "Key") && !argument.Value.IsNull)
-                {
-                    return argument.Value.ToCSharpExpression();
-                }
+                return argument.Value;
             }
         }
 
@@ -571,37 +698,169 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     }
 
     // TODO
-    private static EquatableArray<TypeNameModel> CollectInterfaces(INamedTypeSymbol symbol)
+    private static EquatableArray<TypeNameModel> CollectInterfaces(INamedTypeSymbol symbol, Compilation compilation, bool isReferenced)
     {
-        var interfaces = symbol.Interfaces
-            .Where(static x => x.SpecialType != SpecialType.System_IDisposable)
-            .Select(static x => new TypeNameModel(ToKey(x), ToName(x)))
-            .Where(static x => x.Key is not ("global::System.IAsyncDisposable" or InitializableInterfaceName))
-            .ToArray();
+        var declaredInterfaces = GetDeclaredInterfaces(symbol, isReferenced);
+        if (declaredInterfaces.IsEmpty)
+        {
+            return [];
+        }
+
+        var allowsObsolete = CanBeObsoleteClass(symbol, isError: false);
+        var assembly = isReferenced ? symbol.ContainingAssembly : null;
+        var interfaces = new TypeNameModel[declaredInterfaces.Length];
+        var count = 0;
+        foreach (var type in declaredInterfaces)
+        {
+            if (type.SpecialType == SpecialType.System_IDisposable)
+            {
+                continue;
+            }
+
+            var name = ToName(type);
+            if (name is not ("global::System.IAsyncDisposable" or InitializableInterfaceName))
+            {
+                var traits = GetTypeTraits(type, allowsObsolete, assembly);
+                interfaces[count] = new TypeNameModel(
+                    SelectKey(type, name, traits),
+                    name,
+                    ((traits & TypeTraits.Unverified) == 0) || (((traits & TypeTraits.ObsoleteError) == 0) && type.CanBeNamedWithin(compilation.Assembly, compilation)));
+                count++;
+            }
+        }
+
+        Array.Resize(ref interfaces, count);
         return [with(interfaces)];
+    }
+
+    private static ImmutableArray<INamedTypeSymbol> GetDeclaredInterfaces(INamedTypeSymbol symbol, bool isReferenced)
+    {
+        var interfaces = symbol.Interfaces;
+        if (isReferenced)
+        {
+            for (var i = 0; i < interfaces.Length - 1; i++)
+            {
+                var type = interfaces[i];
+                foreach (var inherited in type.OriginalDefinition.AllInterfaces)
+                {
+                    for (var j = interfaces.Length - 1; j > i; j--)
+                    {
+                        if ((interfaces[j].Name == inherited.Name) &&
+                            (type.AllInterfaces.IndexOf(interfaces[j], 0, SymbolEqualityComparer.Default) >= 0))
+                        {
+                            interfaces = interfaces.RemoveAt(j);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (var i = 0; i < interfaces.Length; i++)
+        {
+            if (IsRecordEquatable(interfaces[i], symbol))
+            {
+                return interfaces.RemoveAt(i);
+            }
+        }
+
+        return interfaces;
+    }
+
+    private static bool IsRecordEquatable(INamedTypeSymbol type, INamedTypeSymbol symbol) =>
+        (type.Name == "IEquatable") &&
+        symbol.IsRecord &&
+        type.HasFullyQualifiedMetadataName("System.IEquatable`1") &&
+        SymbolEqualityComparer.Default.Equals(type.TypeArguments[0], symbol);
+
+    private static TypeTraits GetTypeTraits(ITypeSymbol type, bool allowsObsolete, IAssemblySymbol? assembly)
+    {
+        var traits = type.NullableAnnotation == NullableAnnotation.Annotated ? TypeTraits.NullableReference : TypeTraits.None;
+        if (type.SpecialType != SpecialType.None)
+        {
+            return traits;
+        }
+
+        if (type is IArrayTypeSymbol array)
+        {
+            return traits | GetTypeTraits(array.ElementType, allowsObsolete, assembly);
+        }
+
+        if (type is not INamedTypeSymbol named)
+        {
+            return TypeTraits.NullableReference | TypeTraits.NullableValue | TypeTraits.Unverified;
+        }
+
+        if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+        {
+            return TypeTraits.NullableValue | GetTypeTraits(named.TypeArguments[0], allowsObsolete, assembly);
+        }
+
+        if (allowsObsolete || !IsVerified(named, assembly))
+        {
+            traits |= CanBeObsolete(named, isError: true) && IsObsoleteError(named) ? TypeTraits.Unverified | TypeTraits.ObsoleteError : TypeTraits.Unverified;
+        }
+
+        foreach (var argument in named.TypeArguments)
+        {
+            traits |= GetTypeTraits(argument, allowsObsolete, assembly);
+        }
+
+        return named.ContainingType is { } containingType ? traits | GetTypeTraits(containingType, allowsObsolete: true, assembly) : traits;
+    }
+
+    private static bool IsVerified(INamedTypeSymbol type, IAssemblySymbol? assembly)
+    {
+        if (assembly is null)
+        {
+            return !type.IsFileLocal;
+        }
+
+        return SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, assembly)
+            ? (type.DeclaredAccessibility == Accessibility.Public) && type.CanBeReferencedByName
+            : type.IsTupleType;
+    }
+
+    private static string SelectKey(ITypeSymbol type, string name, TypeTraits traits)
+    {
+        if (name.IndexOf('(') >= 0)
+        {
+            return ToKey(type);
+        }
+
+        return (traits & (TypeTraits.NullableReference | TypeTraits.NullableValue)) switch
+        {
+            TypeTraits.None or TypeTraits.NullableValue => name,
+            TypeTraits.NullableReference when (name.IndexOf("]?[", StringComparison.Ordinal) < 0) || (name.IndexOf("[,", StringComparison.Ordinal) < 0) => name.Replace("?", string.Empty),
+            _ => ToKey(type)
+        };
     }
 
     // TODO
     // 除外指定は名前空間つきの名前 (global:: なし) で比較する。ジェネリックは型引数まで含めた形が対象
     // Exclusions are compared by namespace qualified name without global::; generics match the form including type arguments.
     // TODO
-    private static EquatableArray<TypeNameModel> FilterIgnoredInterfaces(EquatableArray<TypeNameModel> interfaces, EquatableArray<string> ignoreInterfaces)
+    private static EquatableArray<TypeNameModel> SelectInterfaces(EquatableArray<TypeNameModel> interfaces, EquatableArray<string> ignoreInterfaces, string implementationType, LocationInfo? location, List<DiagnosticInfo> diagnostics)
     {
-        if ((ignoreInterfaces.Count == 0) || (interfaces.Count == 0))
+        List<TypeNameModel>? selected = null;
+        for (var i = 0; i < interfaces.Count; i++)
         {
-            return interfaces;
-        }
-
-        var filtered = new List<TypeNameModel>(interfaces.Count);
-        foreach (var interfaceType in interfaces)
-        {
-            if (!IsIgnoredInterface(interfaceType, ignoreInterfaces))
+            var interfaceType = interfaces[i];
+            var isIgnored = (ignoreInterfaces.Count > 0) && IsIgnoredInterface(interfaceType, ignoreInterfaces);
+            if (!isIgnored && interfaceType.IsReferable)
             {
-                filtered.Add(interfaceType);
+                selected?.Add(interfaceType);
+                continue;
             }
+
+            if (!isIgnored)
+            {
+                diagnostics.Add(new DiagnosticInfo(Diagnostics.InterfaceNotReferable, location, interfaceType.Name.Replace("global::", string.Empty), implementationType.Replace("global::", string.Empty)));
+            }
+
+            selected ??= [.. interfaces.AsSpan().Slice(0, i)];
         }
 
-        return filtered.Count == interfaces.Count ? interfaces : new(filtered.ToArray());
+        return selected is null ? interfaces : new(selected.ToArray());
     }
 
     // TODO
@@ -620,48 +879,18 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         return false;
     }
 
-    // TODO
-    private static bool HasAttribute(ImmutableArray<AttributeData> attributes, string attributeName)
-    {
-        foreach (var attribute in attributes)
-        {
-            if (attribute.AttributeClass?.ToDisplayString() == attributeName)
-            {
-                return true;
-            }
-        }
+    private static string MakeDisplayName(MethodModel method) =>
+        method.Namespace is null ? method.ClassName : method.Namespace + "." + method.ClassName;
 
-        return false;
-    }
-
-    // TODO
-    private static bool ContainsTypeParameter(ITypeSymbol type)
-    {
-        if (type is ITypeParameterSymbol)
-        {
-            return true;
-        }
-
-        if (type is INamedTypeSymbol named)
-        {
-            foreach (var argument in named.TypeArguments)
-            {
-                if (ContainsTypeParameter(argument))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+    private static bool ContainsTypeParameter(ITypeSymbol type) =>
+        type.ContainsType(static x => x is ITypeParameterSymbol);
 
     // ------------------------------------------------------------
     // Parser : attribute components (属性コンポーネント)
     // ------------------------------------------------------------
 
     // TODO
-    private static ImmutableArray<Result<ComponentModel>> CreateComponentModels(GeneratorAttributeSyntaxContext context, string lifetime)
+    private static ImmutableArray<Result<ComponentTargetModel>> CreateComponentModels(GeneratorAttributeSyntaxContext context, string lifetime)
     {
         if (context.TargetSymbol is not INamedTypeSymbol symbol)
         {
@@ -675,22 +904,28 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         var location = LocationInfo.CreateFrom(context.TargetNode);
         var compilation = context.SemanticModel.Compilation;
-        if (!IsReferable(symbol, compilation) || IsObsoleteError(symbol))
+        if (!IsReferable(symbol, compilation) || IsObsoleteErrorClass(symbol))
         {
-            return [Results.Error<ComponentModel>(new DiagnosticInfo(Diagnostics.ComponentNotReferable, location, symbol.ToDisplayString()))];
+            return [Results.Error<ComponentTargetModel>(new DiagnosticInfo(Diagnostics.ComponentNotReferable, location, symbol.ToDisplayString()))];
         }
 
-        var factory = CreateFactoryModel(symbol, compilation.Assembly);
-        var interfaces = CollectInterfaces(symbol);
+        var factory = CreateFactoryModel(symbol, compilation);
+        if (!factory.HasPublicConstructor)
+        {
+            return [Results.Error<ComponentTargetModel>(new DiagnosticInfo(Diagnostics.ComponentMissingPublicConstructor, location, symbol.ToDisplayString()))];
+        }
+
+        EquatableArray<TypeNameModel>? interfaces = null;
         var filePath = context.TargetNode.SyntaxTree.FilePath;
         var spanStart = context.TargetNode.SpanStart;
 
-        var models = ImmutableArray.CreateBuilder<Result<ComponentModel>>(context.Attributes.Length);
+        var models = ImmutableArray.CreateBuilder<Result<ComponentTargetModel>>(context.Attributes.Length);
         foreach (var attribute in context.Attributes)
         {
             string? asType = null;
             string? asTypeName = null;
             string? keyLiteral = null;
+            var isKeyExpression = false;
             string? tracking = null;
             var withInterfaces = false;
             DiagnosticInfo? error = null;
@@ -706,9 +941,15 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 }
                 else if (argument.Key == "Key")
                 {
-                    keyLiteral = argument.Value.IsNull
-                        ? null
-                        : argument.Value.ToCSharpExpression();
+                    if (!IsNullKey(argument.Value))
+                    {
+                        keyLiteral = SelectKeyLiteral(argument.Value, compilation);
+                        if (keyLiteral is null)
+                        {
+                            keyLiteral = CreateKeyExpression(symbol, attribute, lifetime, factory.ImplementationType);
+                            isKeyExpression = true;
+                        }
+                    }
                 }
                 else if (argument.Key == "WithInterfaces")
                 {
@@ -723,7 +964,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                         _ => null
                     };
 
-                    if (!IsDefinedEnumValue(argument.Value))
+                    if (!argument.Value.IsDefinedEnumValue())
                     {
                         error = new DiagnosticInfo(Diagnostics.UndefinedEnumValue, location, argument.Key, Convert.ToString(argument.Value.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
                     }
@@ -731,22 +972,32 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             }
 
             models.Add(error is not null
-                ? Results.Error<ComponentModel>(error)
-                : Results.Success(new ComponentModel(
+                ? Results.Error<ComponentTargetModel>(error)
+                : Results.Success(new ComponentTargetModel(
                     factory,
                     lifetime,
                     asType,
                     asTypeName,
                     keyLiteral,
+                    isKeyExpression,
                     tracking,
                     withInterfaces,
-                    interfaces,
+                    withInterfaces && (asType is null) ? interfaces ??= CollectInterfaces(symbol, compilation, isReferenced: false) : [],
                     filePath,
                     spanStart,
                     location)));
         }
 
         return models.ToImmutable();
+    }
+
+    private static string CreateKeyExpression(INamedTypeSymbol symbol, AttributeData attribute, string lifetime, string implementationType)
+    {
+        var attributeName = $"global::BunnyTail.DependencyInjection.{lifetime}Attribute";
+        var index = symbol.GetAttributes()
+            .TakeWhile(x => !ReferenceEquals(x, attribute))
+            .Count(x => SymbolEqualityComparer.Default.Equals(x.AttributeClass, attribute.AttributeClass));
+        return $"(({attributeName})typeof({implementationType}).GetCustomAttributes(typeof({attributeName}), false)[{index}]).Key";
     }
 
     // ------------------------------------------------------------
@@ -807,7 +1058,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     };
 
     // TODO
-    private static Result<CollectedModel>? CreateCollectedModel(GeneratorSyntaxContext context)
+    private static Result<CollectedTargetModel>? CreateCollectedModel(GeneratorSyntaxContext context)
     {
         var invocation = (InvocationExpressionSyntax)context.Node;
         if (GetInvokedMethod(context.SemanticModel, invocation) is not { } method)
@@ -1068,7 +1319,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         return null;
     }
 
-    private static Result<CollectedModel>? CreateServiceOnlyModel(InvocationExpressionSyntax invocation, ITypeSymbol? service, string? lifetime)
+    private static Result<CollectedTargetModel>? CreateServiceOnlyModel(InvocationExpressionSyntax invocation, ITypeSymbol? service, string? lifetime)
     {
         if (service is null)
         {
@@ -1080,11 +1331,11 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             return null;
         }
 
-        return Results.Success(new CollectedModel(null, ToKey(service), ToName(service), lifetime, CollectedKinds.ServiceOnly, invocation.SyntaxTree.FilePath, invocation.SpanStart));
+        return Results.Success(new CollectedTargetModel(null, ToKey(service), ToName(service), lifetime, CollectedKinds.ServiceOnly, invocation.SyntaxTree.FilePath, invocation.SpanStart));
     }
 
     // TODO
-    private static Result<CollectedModel>? CreateCollectedModelCore(GeneratorSyntaxContext context, InvocationExpressionSyntax invocation, ITypeSymbol serviceArgument, ITypeSymbol implementationArgument, string lifetime, int kind)
+    private static Result<CollectedTargetModel>? CreateCollectedModelCore(GeneratorSyntaxContext context, InvocationExpressionSyntax invocation, ITypeSymbol serviceArgument, ITypeSymbol implementationArgument, string lifetime, int kind)
     {
         if (implementationArgument is not INamedTypeSymbol implementationSymbol)
         {
@@ -1097,12 +1348,12 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         if (implementationSymbol.IsUnboundGenericType ||
             implementationSymbol.IsAbstract ||
             (implementationSymbol.TypeKind != TypeKind.Class) ||
-            ContainsTypeParameter(implementationSymbol))
+            implementationSymbol.TypeArguments.Any(ContainsTypeParameter))
         {
             return null;
         }
 
-        var model = new CollectedModel(null, ToKey(serviceArgument), ToName(serviceArgument), lifetime, kind, invocation.SyntaxTree.FilePath, invocation.SpanStart);
+        var model = new CollectedTargetModel(null, ToKey(serviceArgument), ToName(serviceArgument), lifetime, kind, invocation.SyntaxTree.FilePath, invocation.SpanStart);
 
         // 生成ファクトリ (new 直書き) が現在のアセンブリから参照できること
         // The generated factory (literal new) must be able to refer to the type from the current assembly.
@@ -1114,7 +1365,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             };
         }
 
-        var factory = CreateFactoryModel(implementationSymbol, context.SemanticModel.Compilation.Assembly);
+        var factory = CreateFactoryModel(implementationSymbol, context.SemanticModel.Compilation);
         if (kind == CollectedKinds.Keyed ? !factory.EligibleKeyed : !factory.EligibleUnkeyed)
         {
             return Results.Success(model);
@@ -1293,7 +1544,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var factory = CreateFactoryModel(type, compilation.Assembly);
+            var factory = CreateFactoryModel(type, compilation);
             if (!factory.EligibleUnkeyed)
             {
                 models.Add(Results.Error<FactoryModel>(new DiagnosticInfo(Diagnostics.InvalidGenerateComponentFactoryTarget, location, displayName)));
@@ -1353,7 +1604,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             var lifetime = attribute.ConstructorArguments[0].Value is int value
                 ? value switch { 1 => "Singleton", 2 => "Scoped", _ => "Transient" }
                 : "Transient";
-            var invalidLifetime = IsDefinedEnumValue(attribute.ConstructorArguments[0])
+            var invalidLifetime = attribute.ConstructorArguments[0].IsDefinedEnumValue()
                 ? null
                 : Convert.ToString(attribute.ConstructorArguments[0].Value, System.Globalization.CultureInfo.InvariantCulture);
             var pattern = attribute.ConstructorArguments[1].Value as string ?? string.Empty;
@@ -1421,6 +1672,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     private static EquatableArray<CandidateModel> CollectCandidates(ImmutableArray<Result<MethodModel>> methods, Compilation compilation, CancellationToken token)
     {
         var regexes = new List<Regex>();
+        var withInterfaces = false;
         foreach (var method in methods)
         {
             if (!method.HasValue)
@@ -1433,6 +1685,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 if ((pattern.Assembly is null) && (CreateRegex(pattern.Pattern) is { } regex))
                 {
                     regexes.Add(regex);
+                    withInterfaces |= pattern.WithInterfaces && (pattern.AsType is null);
                 }
             }
         }
@@ -1446,7 +1699,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         foreach (var symbol in compilation.GetSymbolsWithName(name => regexes.Exists(x => x.IsMatch(name)), SymbolFilter.Type, token))
         {
             if ((symbol is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false, Arity: 0 } type) ||
-                IsObsoleteError(type) ||
+                IsObsoleteErrorClass(type) ||
                 (type.DeclaringSyntaxReferences.Length == 0))
             {
                 continue;
@@ -1456,9 +1709,9 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             candidates.Add(new CandidateModel(
                 type.ContainingNamespace.IsGlobalNamespace ? string.Empty : type.ContainingNamespace.ToDisplayString(),
                 type.Name,
-                CreateFactoryModel(type, compilation.Assembly),
+                CreateFactoryModel(type, compilation),
                 null,
-                CollectInterfaces(type),
+                withInterfaces ? CollectInterfaces(type, compilation, isReferenced: false) : [],
                 IsReferable(type, compilation),
                 declaration.SyntaxTree.FilePath,
                 declaration.Span.Start));
@@ -1474,41 +1727,39 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     // Generator
     // ------------------------------------------------------------
 
-    private static EquatableArray<DiagnosticInfo> Analyze(GenerationInput input)
-    {
-        var diagnostics = new List<DiagnosticInfo>();
-        Run(null, diagnostics, input);
-        return new EquatableArray<DiagnosticInfo>(diagnostics.ToArray());
-    }
-
-    private static void Execute(SourceProductionContext context, GenerationInput input) =>
-        Run(context, null, input);
-
     // TODO
-    private static void Run(SourceProductionContext? context, List<DiagnosticInfo>? diagnostics, GenerationInput input)
+    private static Result<GenerationModel> Analyze(GenerationInput input)
     {
         var (singletons, scopeds, transients, collected, methods, candidates, generateComponentFactoryTargets, externalScan, closedGenerics, assemblyName, referencedModules, ignoreInterfaces) = input;
 
+        var diagnostics = new List<DiagnosticInfo>();
         foreach (var method in methods)
         {
-            diagnostics?.AddRange(method.Diagnostics);
+            diagnostics.AddRange(method.Diagnostics);
         }
 
         var componentResults = singletons.Concat(scopeds).Concat(transients).ToArray();
         foreach (var component in componentResults)
         {
-            diagnostics?.AddRange(component.Diagnostics);
+            diagnostics.AddRange(component.Diagnostics);
         }
 
         var components = componentResults.SelectValue()
-            .Select(x => x with { Interfaces = FilterIgnoredInterfaces(x.Interfaces, ignoreInterfaces) })
             .OrderBy(static x => x.FilePath, StringComparer.Ordinal)
             .ThenBy(static x => x.SpanStart)
             .ToArray();
+        for (var i = 0; i < components.Length; i++)
+        {
+            var component = components[i];
+            if (component.Interfaces.Count > 0)
+            {
+                components[i] = component with { Interfaces = SelectInterfaces(component.Interfaces, ignoreInterfaces, component.Factory.ImplementationTypeName, component.Location, diagnostics) };
+            }
+        }
 
         foreach (var model in collected)
         {
-            diagnostics?.AddRange(model.Diagnostics);
+            diagnostics.AddRange(model.Diagnostics);
         }
 
         var sortedCollected = collected.SelectValue()
@@ -1518,10 +1769,8 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         // 規約マッチ (メソッドごと)
         // Convention matching (per method).
-        var allCandidates = candidates.Concat(externalScan.Candidates)
-            .Select(x => x with { Interfaces = FilterIgnoredInterfaces(x.Interfaces, ignoreInterfaces) })
-            .ToArray();
-        var conventionMatches = new List<(MethodModel Method, List<(CandidateModel Candidate, PatternModel Pattern)> Matches)>();
+        var allCandidates = candidates.Concat(externalScan.Candidates).ToArray();
+        var conventionMethods = new List<ConventionMethodModel>();
         foreach (var method in methods)
         {
             if (!method.HasValue)
@@ -1529,32 +1778,31 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var matches = new List<(CandidateModel, PatternModel)>();
-            var matched = new HashSet<string>();
+            var registrations = new List<ConventionRegistrationModel>();
             foreach (var pattern in method.Value.Patterns)
             {
                 if (pattern.InvalidLifetime is not null)
                 {
-                    diagnostics?.Add(new DiagnosticInfo(Diagnostics.UndefinedEnumValue, pattern.Location ?? method.Value.Location, "Lifetime", pattern.InvalidLifetime));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.UndefinedEnumValue, pattern.Location ?? method.Value.Location, "Lifetime", pattern.InvalidLifetime));
                     continue;
                 }
 
                 var regex = CreateRegex(pattern.Pattern);
                 if (regex is null)
                 {
-                    diagnostics?.Add(new DiagnosticInfo(Diagnostics.InvalidPattern, method.Value.Location, pattern.Pattern));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.InvalidPattern, method.Value.Location, pattern.Pattern));
                     continue;
                 }
 
                 if ((pattern.Assembly is not null) && externalScan.MissingAssemblies.Contains(pattern.Assembly))
                 {
-                    diagnostics?.Add(new DiagnosticInfo(Diagnostics.AssemblyNotFound, method.Value.Location, pattern.Assembly));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.AssemblyNotFound, method.Value.Location, pattern.Assembly));
                     continue;
                 }
 
                 if ((pattern.AsType is not null) && pattern.WithInterfaces)
                 {
-                    diagnostics?.Add(new DiagnosticInfo(Diagnostics.ConflictingInterfaceDelegate, pattern.Location ?? method.Value.Location, pattern.Pattern));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.ConflictingInterfaceDelegate, pattern.Location ?? method.Value.Location, pattern.Pattern));
                 }
 
                 // 空振り検知はパターン単位。別パターンで登録済みの型でも一致は一致として数える
@@ -1587,49 +1835,143 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
                     if (!candidate.IsReferable)
                     {
-                        diagnostics?.Add(new DiagnosticInfo(Diagnostics.CandidateNotReferable, pattern.Location ?? method.Value.Location, candidate.Name));
+                        diagnostics.Add(new DiagnosticInfo(Diagnostics.CandidateNotReferable, pattern.Location ?? method.Value.Location, candidate.Name));
                         continue;
                     }
 
-                    if (matched.Add(candidate.Factory.ImplementationType))
+                    if (!candidate.Factory.HasPublicConstructor)
                     {
-                        matches.Add((candidate, pattern));
+                        diagnostics.Add(new DiagnosticInfo(Diagnostics.CandidateMissingPublicConstructor, pattern.Location ?? method.Value.Location, candidate.Name));
+                        continue;
                     }
+
+                    var interfaces = pattern.WithInterfaces && (pattern.AsType is null)
+                        ? SelectInterfaces(candidate.Interfaces, ignoreInterfaces, candidate.Factory.ImplementationTypeName, pattern.Location ?? method.Value.Location, diagnostics)
+                        : [];
+                    registrations.Add(new ConventionRegistrationModel(candidate.Factory, pattern.Lifetime, pattern.AsType ?? candidate.Factory.ImplementationType, pattern.AsTypeName, interfaces));
                 }
 
                 if (!patternMatched)
                 {
-                    diagnostics?.Add(new DiagnosticInfo(Diagnostics.PatternNoMatch, pattern.Location ?? method.Value.Location, pattern.Pattern));
+                    diagnostics.Add(new DiagnosticInfo(Diagnostics.PatternNoMatch, pattern.Location ?? method.Value.Location, pattern.Pattern));
                 }
             }
 
-            conventionMatches.Add((method.Value, matches));
+            if (method.Value.Patterns.Count > 1)
+            {
+                MergeRegistrations(registrations);
+            }
+
+            conventionMethods.Add(new ConventionMethodModel(
+                method.Value.Namespace,
+                method.Value.ClassName,
+                method.Value.Signature,
+                method.Value.ParameterName,
+                new EquatableArray<ConventionRegistrationModel>(registrations)));
         }
 
-        var skippedClasses = new HashSet<string>(StringComparer.Ordinal);
-        var firstClasses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var method in conventionMatches
-            .Select(static x => x.Method)
-            .OrderBy(static x => MakeConventionHintName(x.Namespace, x.ClassName), StringComparer.Ordinal))
+        var skippedClasses = HintNameBuilder.FindCollisions(methods.SelectValue(), static x => MakeConventionHintName(x.Namespace, x.ClassName));
+        foreach (var (method, other) in skippedClasses.Values)
         {
-            var hintName = MakeConventionHintName(method.Namespace, method.ClassName);
-            var displayName = method.Namespace is null ? method.ClassName : method.Namespace + "." + method.ClassName;
-            if (!firstClasses.TryGetValue(hintName, out var first))
-            {
-                firstClasses.Add(hintName, displayName);
-            }
-            else if ((first != displayName) && skippedClasses.Add(hintName))
-            {
-                diagnostics?.Add(new DiagnosticInfo(Diagnostics.HintNameCollision, method.Location, displayName, first));
-            }
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.HintNameCollision, method.Location, MakeDisplayName(method), MakeDisplayName(other)));
         }
 
         // コンパイル時診断 (循環 / 未解決 / captive / 曖昧 ctor)
         // Compile-time diagnostics (cycles / unresolved / captive / ambiguous constructors).
-        if (diagnostics is not null)
+        ReportAnalysisDiagnostics(diagnostics, components, sortedCollected, conventionMethods, closedGenerics.DefinitionKeys);
+
+        foreach (var target in generateComponentFactoryTargets)
         {
-            ReportAnalysisDiagnostics(diagnostics, components, sortedCollected, conventionMatches, closedGenerics.DefinitionKeys);
+            diagnostics.AddRange(target.Diagnostics);
         }
+
+        // 値型引数のまま実行時経路に残る使用は NativeAOT で失敗するため BTDI0401 を報告する
+        // Usages left on the runtime path with value type arguments fail on NativeAOT, so BTDI0401 is reported for them.
+        foreach (var warning in closedGenerics.Warnings)
+        {
+            diagnostics.Add(new DiagnosticInfo(Diagnostics.ValueTypeRuntimeGeneric, warning.Location, warning.DisplayName));
+        }
+
+        return new Result<GenerationModel>(
+            new GenerationModel(
+                assemblyName,
+                new EquatableArray<ComponentModel>(Array.ConvertAll(components, static x => new ComponentModel(x.Factory, x.Lifetime, x.AsType, x.AsTypeName, x.KeyLiteral, x.IsKeyExpression, x.Tracking, x.WithInterfaces, x.Interfaces))),
+                new EquatableArray<CollectedModel>(Array.ConvertAll(sortedCollected, static x => new CollectedModel(x.Factory, x.ServiceType, x.ServiceTypeName, x.Lifetime, x.Kind))),
+                new EquatableArray<ConventionMethodModel>(conventionMethods),
+                new EquatableArray<string>(skippedClasses.Keys),
+                closedGenerics.Factories,
+                new EquatableArray<FactoryModel>(generateComponentFactoryTargets.SelectValue()),
+                referencedModules),
+            new EquatableArray<DiagnosticInfo>(diagnostics));
+    }
+
+    private static void MergeRegistrations(List<ConventionRegistrationModel> registrations)
+    {
+        var heads = new Dictionary<string, int>(registrations.Count);
+        var nexts = new int[registrations.Count];
+        var start = registrations.Count;
+        for (var i = registrations.Count - 1; i >= 0; i--)
+        {
+            var registration = registrations[i];
+            var implementationType = registration.Factory.ImplementationType;
+            var head = heads.TryGetValue(implementationType, out var value) ? value : -1;
+            for (var index = head; index >= 0; index = nexts[index])
+            {
+                registration = ExcludeRegistered(registration, registrations[index]);
+            }
+
+            if ((registration.ServiceType is null) && (registration.Interfaces.Count == 0))
+            {
+                continue;
+            }
+
+            start--;
+            registrations[start] = registration;
+            nexts[start] = head;
+            heads[implementationType] = start;
+        }
+
+        registrations.RemoveRange(0, start);
+    }
+
+    private static ConventionRegistrationModel ExcludeRegistered(ConventionRegistrationModel registration, ConventionRegistrationModel later)
+    {
+        var interfaces = new List<TypeNameModel>(registration.Interfaces.Count);
+        foreach (var interfaceType in registration.Interfaces)
+        {
+            if (!IsRegistered(later, interfaceType.Key))
+            {
+                interfaces.Add(interfaceType);
+            }
+        }
+
+        return (registration.ServiceType is not null) && IsRegistered(later, registration.ServiceType)
+            ? registration with { ServiceType = null, Interfaces = new(interfaces), Lifetime = later.Lifetime }
+            : registration with { Interfaces = new(interfaces) };
+    }
+
+    private static bool IsRegistered(ConventionRegistrationModel registration, string serviceType)
+    {
+        if (registration.ServiceType == serviceType)
+        {
+            return true;
+        }
+
+        foreach (var interfaceType in registration.Interfaces)
+        {
+            if (interfaceType.Key == serviceType)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // TODO
+    private static void Execute(SourceProductionContext context, GenerationModel input)
+    {
+        var (assemblyName, components, collected, conventionMethods, skippedClasses, closedGenericFactories, generateComponentFactoryTargets, referencedModules) = input;
 
         // ---- GeneratedComponents.g.cs (登録メソッド + 生成ファクトリ / registration method + generated factories) ----
 
@@ -1655,7 +1997,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             }
         }
 
-        foreach (var model in sortedCollected)
+        foreach (var model in collected)
         {
             if (model.Factory is null)
             {
@@ -1675,25 +2017,23 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             }
         }
 
-        foreach (var (_, matches) in conventionMatches)
+        foreach (var method in conventionMethods)
         {
-            foreach (var (candidate, _) in matches)
+            foreach (var registration in method.Registrations)
             {
-                if (candidate.Factory.EligibleUnkeyed && emittedUnkeyed.Add(candidate.Factory.ImplementationType))
+                if (registration.Factory.EligibleUnkeyed && emittedUnkeyed.Add(registration.Factory.ImplementationType))
                 {
-                    unkeyedFactories.Add(candidate.Factory);
+                    unkeyedFactories.Add(registration.Factory);
                 }
             }
         }
 
         // open generic 登録の閉型使用から作られた生成ファクトリ (パイプライン側で解決済み)。実行時は open generic 実現
-        // (MakeGenericType → 閉じた実装型) が採用フック (TryGet) で自動的にこれを拾う。
-        // 値型引数のまま実行時経路に残る使用は NativeAOT で失敗するため BTDI0401 を報告する
+        // (MakeGenericType → 閉じた実装型) が採用フック (TryGet) で自動的にこれを拾う
         // Generated factories built from closed usages of open generic registrations (resolved on the pipeline side).
         // At runtime the open generic realization (MakeGenericType into the closed implementation) picks them up
-        // through the adoption hook (TryGet). Usages left on the runtime path with value type arguments fail on
-        // NativeAOT, so BTDI0401 is reported for them.
-        foreach (var factory in closedGenerics.Factories)
+        // through the adoption hook (TryGet).
+        foreach (var factory in closedGenericFactories)
         {
             if (emittedUnkeyed.Add(factory.ImplementationType))
             {
@@ -1706,48 +2046,31 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         var generatedInitializers = new List<(string ImplementationType, string PostConstruct)>();
         foreach (var target in generateComponentFactoryTargets)
         {
-            diagnostics?.AddRange(target.Diagnostics);
-
-            if (!target.HasValue)
+            if (emittedUnkeyed.Add(target.ImplementationType))
             {
-                continue;
-            }
-
-            if (emittedUnkeyed.Add(target.Value.ImplementationType))
-            {
-                unkeyedFactories.Add(target.Value);
+                unkeyedFactories.Add(target);
             }
 
             // 実行時経路でも同じ初期化が行われるよう、メソッド名をレジストリへ登録する
             // Registers the method name so the runtime path performs the same initialization.
-            if (target.Value.PostConstruct is not null)
+            if (target.PostConstruct is not null)
             {
-                generatedInitializers.Add((target.Value.ImplementationType, target.Value.PostConstruct));
+                generatedInitializers.Add((target.ImplementationType, target.PostConstruct));
             }
         }
 
-        foreach (var warning in closedGenerics.Warnings)
+        var inlineTargetMap = BuildInlineTargetMap(components, collected, conventionMethods);
+        var enumerableModels = BuildEnumerableModels(components, collected, conventionMethods);
+        if ((components.Count > 0) || (unkeyedFactories.Count > 0) || (keyedFactories.Count > 0) || (enumerableModels.Count > 0) || (referencedModules.Count > 0))
         {
-            diagnostics?.Add(new DiagnosticInfo(Diagnostics.ValueTypeRuntimeGeneric, warning.Location, warning.DisplayName));
-        }
-
-        if (context is not { } sourceContext)
-        {
-            return;
-        }
-
-        var inlineTargetMap = BuildInlineTargetMap(components, sortedCollected, conventionMatches);
-        var enumerableModels = BuildEnumerableModels(components, sortedCollected, conventionMatches);
-        if ((components.Length > 0) || (unkeyedFactories.Count > 0) || (keyedFactories.Count > 0) || (enumerableModels.Count > 0) || (referencedModules.Count > 0))
-        {
-            EmitGeneratedComponents(sourceContext, assemblyName, components, unkeyedFactories, keyedFactories, enumerableModels, inlineTargetMap, referencedModules, generatedInitializers);
+            EmitGeneratedComponents(context, assemblyName, components, unkeyedFactories, keyedFactories, enumerableModels, inlineTargetMap, referencedModules, generatedInitializers);
         }
 
         // ---- 規約登録メソッドの本体 / convention registration method bodies ----
 
         // 同一クラスの複数メソッドは 1 ファイルへまとめる (出力単位はクラス。分けると hintName が衝突する)
         // Methods of the same class go into a single file (the output unit is the class; splitting would collide on hintName).
-        foreach (var group in conventionMatches.GroupBy(static x => (x.Method.Namespace, x.Method.ClassName)))
+        foreach (var group in conventionMethods.GroupBy(static x => (x.Namespace, x.ClassName)))
         {
             var hintName = MakeConventionHintName(group.Key.Namespace, group.Key.ClassName);
             if (skippedClasses.Contains(hintName))
@@ -1755,7 +2078,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 continue;
             }
 
-            EmitConventionClass(sourceContext, group.Key.Namespace, group.Key.ClassName, hintName, group.ToList());
+            EmitConventionClass(context, group.Key.Namespace, group.Key.ClassName, hintName, group.ToList());
         }
     }
 
@@ -1770,7 +2093,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     private static List<(string ElementServiceType, string ElementServiceTypeName, List<FactoryModel> Elements)> BuildEnumerableModels(
         ComponentModel[] components,
         CollectedModel[] collected,
-        List<(MethodModel Method, List<(CandidateModel Candidate, PatternModel Pattern)> Matches)> conventionMatches)
+        ConventionMethodModel[] conventionMethods)
     {
         var lists = new Dictionary<string, List<(FactoryModel? Factory, string? Lifetime)>>(StringComparer.Ordinal);
         var order = new List<(string Key, string Name)>();
@@ -1831,23 +2154,18 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             Append(model.ServiceType, model.ServiceTypeName, model.Factory, model.Lifetime);
         }
 
-        foreach (var (_, matches) in conventionMatches)
+        foreach (var method in conventionMethods)
         {
-            foreach (var (candidate, pattern) in matches)
+            foreach (var registration in method.Registrations)
             {
-                if (pattern.AsType is not null)
+                if (registration.ServiceType is not null)
                 {
-                    Append(pattern.AsType, pattern.AsTypeName!, candidate.Factory, pattern.Lifetime);
-                    continue;
+                    Append(registration.ServiceType, registration.AsTypeName ?? registration.Factory.ImplementationTypeName, registration.Factory, registration.Lifetime);
                 }
 
-                Append(candidate.Factory.ImplementationType, candidate.Factory.ImplementationTypeName, candidate.Factory, pattern.Lifetime);
-                if (pattern.WithInterfaces)
+                foreach (var interfaceType in registration.Interfaces)
                 {
-                    foreach (var interfaceType in candidate.Interfaces)
-                    {
-                        Append(interfaceType.Key, interfaceType.Name, null, pattern.Lifetime);
-                    }
+                    Append(interfaceType.Key, interfaceType.Name, null, registration.Lifetime);
                 }
             }
         }
@@ -1979,7 +2297,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var factory = CreateFactoryModel(closedImplementation, compilation.Assembly);
+            var factory = CreateFactoryModel(closedImplementation, compilation);
             if (!factory.EligibleUnkeyed)
             {
                 Warn(displayName);
@@ -2044,9 +2362,9 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     // TODO
     private static void ReportAnalysisDiagnostics(
         List<DiagnosticInfo> diagnostics,
-        ComponentModel[] components,
-        CollectedModel[] collected,
-        List<(MethodModel Method, List<(CandidateModel Candidate, PatternModel Pattern)> Matches)> conventionMatches,
+        ComponentTargetModel[] components,
+        CollectedTargetModel[] collected,
+        List<ConventionMethodModel> conventionMethods,
         EquatableArray<string> openGenericDefinitionKeys)
     {
         var openGenericKeys = new HashSet<string>(openGenericDefinitionKeys, StringComparer.Ordinal);
@@ -2100,30 +2418,24 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             }
         }
 
-        foreach (var (_, matches) in conventionMatches)
+        foreach (var method in conventionMethods)
         {
-            foreach (var (candidate, pattern) in matches)
+            foreach (var registration in method.Registrations)
             {
-                var impl = candidate.Factory.ImplementationType;
-                if (pattern.AsType is not null)
+                var impl = registration.Factory.ImplementationType;
+                if (registration.ServiceType is not null)
                 {
-                    serviceMap[pattern.AsType] = (impl, pattern.Lifetime);
+                    serviceMap[registration.ServiceType] = (impl, registration.Lifetime);
                 }
-                else
+
+                foreach (var interfaceType in registration.Interfaces)
                 {
-                    serviceMap[impl] = (impl, pattern.Lifetime);
-                    if (pattern.WithInterfaces)
-                    {
-                        foreach (var interfaceType in candidate.Interfaces)
-                        {
-                            serviceMap[interfaceType.Key] = (impl, pattern.Lifetime);
-                        }
-                    }
+                    serviceMap[interfaceType.Key] = (impl, registration.Lifetime);
                 }
 
                 if (!nodes.ContainsKey(impl))
                 {
-                    nodes[impl] = (candidate.Factory, pattern.Lifetime, null);
+                    nodes[impl] = (registration.Factory, registration.Lifetime, null);
                 }
             }
         }
@@ -2306,7 +2618,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     private static InlineTargetMap BuildInlineTargetMap(
         ComponentModel[] components,
         CollectedModel[] collected,
-        List<(MethodModel Method, List<(CandidateModel Candidate, PatternModel Pattern)> Matches)> conventionMatches)
+        ConventionMethodModel[] conventionMethods)
     {
         var factories = new Dictionary<string, FactoryModel>(StringComparer.Ordinal);
         var candidates = new Dictionary<string, (string Impl, string Lifetime, bool Direct)>(StringComparer.Ordinal);
@@ -2379,26 +2691,20 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         // 規約登録 (EmitConventionMethod の登録形と一致させる)
         // Convention registrations (kept consistent with the shape emitted by EmitConventionMethod).
-        foreach (var (_, matches) in conventionMatches)
+        foreach (var method in conventionMethods)
         {
-            foreach (var (candidate, pattern) in matches)
+            foreach (var registration in method.Registrations)
             {
-                var impl = candidate.Factory.ImplementationType;
-                factories[impl] = candidate.Factory;
-                if (pattern.AsType is not null)
+                var impl = registration.Factory.ImplementationType;
+                factories[impl] = registration.Factory;
+                if (registration.ServiceType is not null)
                 {
-                    Add(pattern.AsType, impl, pattern.Lifetime, direct: true);
+                    Add(registration.ServiceType, impl, registration.Lifetime, direct: true);
                 }
-                else
+
+                foreach (var interfaceType in registration.Interfaces)
                 {
-                    Add(impl, impl, pattern.Lifetime, direct: true);
-                    if (pattern.WithInterfaces)
-                    {
-                        foreach (var interfaceType in candidate.Interfaces)
-                        {
-                            Add(interfaceType.Key, impl, pattern.Lifetime, direct: false);
-                        }
-                    }
+                    Add(interfaceType.Key, impl, registration.Lifetime, direct: false);
                 }
             }
         }
@@ -2488,7 +2794,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                     continue;
                 }
 
-                var request = new ExternalRequest(pattern.Assembly, pattern.Pattern, pattern.Namespace);
+                var request = new ExternalRequest(pattern.Assembly, pattern.Pattern, pattern.Namespace, pattern.WithInterfaces && (pattern.AsType is null));
                 if (!requests.Contains(request))
                 {
                     requests.Add(request);
@@ -2524,7 +2830,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             return new ExternalScanResult(new EquatableArray<CandidateModel>([]), new EquatableArray<string>([]));
         }
 
-        var requestMap = new Dictionary<string, List<(Regex Regex, string? Namespace)>>(StringComparer.Ordinal);
+        var requestMap = new Dictionary<string, List<(Regex Regex, string? Namespace, bool WithInterfaces)>>(StringComparer.Ordinal);
         foreach (var request in requests)
         {
             Regex regex;
@@ -2543,7 +2849,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 requestMap[request.Assembly] = list;
             }
 
-            list.Add((regex, request.Namespace));
+            list.Add((regex, request.Namespace, request.WithInterfaces));
         }
 
         var candidates = new List<CandidateModel>();
@@ -2578,7 +2884,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     }
 
     // TODO
-    private static void CollectNamespaceCandidates(INamespaceSymbol ns, string assemblyName, List<(Regex Regex, string? Namespace)> filters, Compilation compilation, List<CandidateModel> candidates)
+    private static void CollectNamespaceCandidates(INamespaceSymbol ns, string assemblyName, List<(Regex Regex, string? Namespace, bool WithInterfaces)> filters, Compilation compilation, List<CandidateModel> candidates)
     {
         foreach (var member in ns.GetMembers())
         {
@@ -2594,7 +2900,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     }
 
     // TODO
-    private static void CollectTypeCandidates(INamedTypeSymbol type, string assemblyName, List<(Regex Regex, string? Namespace)> filters, Compilation compilation, List<CandidateModel> candidates)
+    private static void CollectTypeCandidates(INamedTypeSymbol type, string assemblyName, List<(Regex Regex, string? Namespace, bool WithInterfaces)> filters, Compilation compilation, List<CandidateModel> candidates)
     {
         // 入れ子型も対象 (ローカル候補の構文述語と揃える) / nested types included, matching the local candidate predicate
         foreach (var nested in type.GetTypeMembers())
@@ -2602,14 +2908,14 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             CollectTypeCandidates(nested, assemblyName, filters, compilation, candidates);
         }
 
-        if ((type.TypeKind != TypeKind.Class) || type.IsAbstract || type.IsStatic || (type.TypeParameters.Length > 0) || IsObsoleteError(type))
+        if ((type.TypeKind != TypeKind.Class) || type.IsAbstract || type.IsStatic || (type.TypeParameters.Length > 0))
         {
             return;
         }
 
         var namespaceName = type.ContainingNamespace.IsGlobalNamespace ? string.Empty : type.ContainingNamespace.ToDisplayString();
         var matchedFilter = false;
-        foreach (var (regex, filterNamespace) in filters)
+        foreach (var (regex, filterNamespace, _) in filters)
         {
             if (!regex.IsMatch(type.Name))
             {
@@ -2627,7 +2933,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             break;
         }
 
-        if (!matchedFilter || !IsReferable(type, compilation))
+        if (!matchedFilter || !IsReferable(type, compilation) || IsObsoleteErrorClass(type))
         {
             return;
         }
@@ -2635,9 +2941,9 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         candidates.Add(new CandidateModel(
             namespaceName,
             type.Name,
-            CreateFactoryModel(type, compilation.Assembly),
+            CreateFactoryModel(type, compilation),
             assemblyName,
-            CollectInterfaces(type),
+            filters.Exists(static x => x.WithInterfaces) ? CollectInterfaces(type, compilation, isReferenced: true) : [],
             true,
             string.Empty,
             0));
@@ -2691,7 +2997,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     // TODO
     private static void EmitGeneratedComponents(SourceProductionContext context, string assemblyName, ComponentModel[] components, List<FactoryModel> unkeyedFactories, List<FactoryModel> keyedFactories, List<(string ElementServiceType, string ElementServiceTypeName, List<FactoryModel> Elements)> enumerableModels, InlineTargetMap inlineMap, EquatableArray<string> referencedModules, List<(string ImplementationType, string PostConstruct)> generatedInitializers)
     {
-        var builder = new SourceBuilder();
+        using var builder = new SourceBuilder();
         builder.AutoGenerated();
         builder.EnableNullable();
         builder.Disable("CS0612, CS0618");
@@ -2920,7 +3226,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     // inline expansions. Unambiguous direct singletons become instance slots; every other service dependency becomes
     // an accessor slot (which only assumes resolvability, so it carries no implementation assumption).
     // TODO
-    private static void CollectDependencySlots(int kind, string typeName, InlineNode? node, InlineTargetMap map, Dictionary<string, (int Slot, bool Accessor)> dependencyIndex, List<(string Service, string? Implementation)> dependencyList)
+    private static void CollectDependencySlots(int kind, string typeName, string? typeOfExpression, InlineNode? node, InlineTargetMap map, Dictionary<string, (int Slot, bool Accessor)> dependencyIndex, List<(string Service, string? TypeOfExpression, string? Implementation)> dependencyList)
     {
         if (node is null)
         {
@@ -2928,7 +3234,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             {
                 var implementation = map.GetSingletonTarget(typeName);
                 dependencyIndex[typeName] = (dependencyIndex.Count, implementation is null);
-                dependencyList.Add((typeName, implementation));
+                dependencyList.Add((typeName, typeOfExpression, implementation));
             }
 
             return;
@@ -2936,7 +3242,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         for (var i = 0; i < node.Factory.Parameters.Count; i++)
         {
-            CollectDependencySlots(node.Factory.Parameters[i].Kind, node.Factory.Parameters[i].ServiceType, node.Parameters[i], map, dependencyIndex, dependencyList);
+            CollectDependencySlots(node.Factory.Parameters[i].Kind, node.Factory.Parameters[i].ServiceType, node.Factory.Parameters[i].TypeOfExpression, node.Parameters[i], map, dependencyIndex, dependencyList);
         }
     }
 
@@ -2982,15 +3288,15 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         // 依存スロット割り当て (unkeyed / keyed 共通。keyed 種別の依存はスロット対象外のまま key / scope 経由)
         // Dependency slot assignment (shared by unkeyed and keyed factories; keyed-kind dependencies stay on the key / scope path).
         var dependencyIndex = new Dictionary<string, (int Slot, bool Accessor)>(StringComparer.Ordinal);
-        var dependencyList = new List<(string Service, string? Implementation)>();
+        var dependencyList = new List<(string Service, string? TypeOfExpression, string? Implementation)>();
         for (var i = 0; i < factory.Parameters.Count; i++)
         {
-            CollectDependencySlots(factory.Parameters[i].Kind, factory.Parameters[i].ServiceType, parameterNodes[i], inlineMap, dependencyIndex, dependencyList);
+            CollectDependencySlots(factory.Parameters[i].Kind, factory.Parameters[i].ServiceType, factory.Parameters[i].TypeOfExpression, parameterNodes[i], inlineMap, dependencyIndex, dependencyList);
         }
 
         for (var i = 0; i < factory.InjectProperties.Count; i++)
         {
-            CollectDependencySlots(factory.InjectProperties[i].Kind, factory.InjectProperties[i].ServiceType, propertyNodes[i], inlineMap, dependencyIndex, dependencyList);
+            CollectDependencySlots(factory.InjectProperties[i].Kind, factory.InjectProperties[i].ServiceType, factory.InjectProperties[i].TypeOfExpression, propertyNodes[i], inlineMap, dependencyIndex, dependencyList);
         }
 
         var emitDependencyIndex = dependencyList.Count > 0 ? dependencyIndex : null;
@@ -3015,7 +3321,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                     builder.Append(", ");
                 }
 
-                builder.Append("typeof(").Append(factory.Parameters[i].ServiceType).Append(')');
+                EmitTypeOf(builder, factory.Parameters[i].ServiceType, factory.Parameters[i].TypeOfExpression);
             }
 
             builder.Append("],").NewLine();
@@ -3047,15 +3353,15 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                     builder.Append(", ");
                 }
 
-                var (service, implementation) = dependencyList[i];
-                if (implementation is null)
+                var (service, typeOfExpression, implementation) = dependencyList[i];
+                builder.Append("new global::BunnyTail.DependencyInjection.Internal.DependencyPlan(");
+                EmitTypeOf(builder, service, typeOfExpression);
+                if (implementation is not null)
                 {
-                    builder.Append("new global::BunnyTail.DependencyInjection.Internal.DependencyPlan(typeof(").Append(service).Append("))");
+                    builder.Append(", typeof(").Append(implementation).Append(')');
                 }
-                else
-                {
-                    builder.Append("new global::BunnyTail.DependencyInjection.Internal.DependencyPlan(typeof(").Append(service).Append("), typeof(").Append(implementation).Append("))");
-                }
+
+                builder.Append(')');
             }
 
             builder.Append("],").NewLine();
@@ -3147,6 +3453,18 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         }
 
         builder.IndentLevel--;
+    }
+
+    private static void EmitTypeOf(SourceBuilder builder, string type, string? typeOfExpression)
+    {
+        if (typeOfExpression is null)
+        {
+            builder.Append("typeof(").Append(type).Append(')');
+        }
+        else
+        {
+            builder.Append(typeOfExpression);
+        }
     }
 
     // 生成 enumerable ファクトリ: 全要素 transient の実体化を配列リテラルへ畳む
@@ -3262,57 +3580,56 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         var tracking = component.Tracking is not null ? "global::BunnyTail.DependencyInjection.DisposableTracking." + component.Tracking : null;
         var extensions = tracking is not null ? TrackingServiceCollectionExtensionsReference : ServiceCollectionExtensionsReference;
 
-        if (component.KeyLiteral is not null)
+        var keyLiteral = component.KeyLiteral;
+        if (component.IsKeyExpression)
         {
-            builder.Indent().Append(extensions).Append(".AddKeyed").Append(component.Lifetime).Append('<');
-            if (component.AsTypeName is not null)
-            {
-                builder.Append(component.AsTypeName).Append(", ");
-            }
-
-            builder.Append(implementationType).Append(">(services, ").Append(component.KeyLiteral);
-            if (tracking is not null)
-            {
-                builder.Append(", ").Append(tracking);
-            }
-
-            builder.Append(");").NewLine();
-            return;
+            builder.BeginScope();
+            builder.Indent().Append("var serviceKey = ").Append(component.KeyLiteral!).Append(';').NewLine();
+            keyLiteral = "serviceKey";
         }
 
+        builder.Indent().Append(extensions).Append(keyLiteral is not null ? ".AddKeyed" : ".Add").Append(component.Lifetime).Append('<');
         if (component.AsTypeName is not null)
         {
-            builder.Indent().Append(extensions).Append(".Add").Append(component.Lifetime).Append('<').Append(component.AsTypeName).Append(", ").Append(implementationType).Append(">(services");
-            if (tracking is not null)
-            {
-                builder.Append(", ").Append(tracking);
-            }
-
-            builder.Append(");").NewLine();
-            return;
+            builder.Append(component.AsTypeName).Append(", ");
         }
 
-        builder.Indent().Append(extensions).Append(".Add").Append(component.Lifetime).Append('<').Append(implementationType).Append(">(services");
+        builder.Append(implementationType).Append(">(services");
+        if (keyLiteral is not null)
+        {
+            builder.Append(", ").Append(keyLiteral);
+        }
+
         if (tracking is not null)
         {
             builder.Append(", ").Append(tracking);
         }
 
         builder.Append(");").NewLine();
-        if (!component.WithInterfaces)
-        {
-            return;
-        }
-
         foreach (var interfaceType in component.Interfaces)
         {
-            EmitForwardingRegistration(builder, "services", component.Lifetime, interfaceType.Name, implementationType);
+            EmitForwardingRegistration(builder, "services", component.Lifetime, interfaceType.Name, implementationType, keyLiteral);
+        }
+
+        if (component.IsKeyExpression)
+        {
+            builder.EndScope();
         }
     }
 
-    private static void EmitForwardingRegistration(SourceBuilder builder, string services, string lifetime, string serviceType, string implementationType)
+    private static void EmitForwardingRegistration(SourceBuilder builder, string services, string lifetime, string serviceType, string implementationType, string? keyLiteral)
     {
-        builder.Indent().Append(services).Append(".Add(new ").Append(ForwardingServiceDescriptorReference).Append("(typeof(").Append(serviceType).Append("), static provider => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredService<").Append(implementationType).Append(">(), ").Append(ServiceLifetimeReference).Append('.').Append(lifetime).Append("));").NewLine();
+        builder.Indent().Append(services).Append(".Add(new ").Append(ForwardingServiceDescriptorReference).Append("(typeof(").Append(serviceType).Append("), ");
+        if (keyLiteral is not null)
+        {
+            builder.Append(keyLiteral).Append(", static (provider, key) => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredKeyedService<").Append(implementationType).Append(">(key), ");
+        }
+        else
+        {
+            builder.Append("static provider => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredService<").Append(implementationType).Append(">(), ");
+        }
+
+        builder.Append(ServiceLifetimeReference).Append('.').Append(lifetime).Append("));").NewLine();
     }
 
     // TODO
@@ -3321,9 +3638,9 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         string? classNamespace,
         string className,
         string hintName,
-        List<(MethodModel Method, List<(CandidateModel Candidate, PatternModel Pattern)> Matches)> methods)
+        List<ConventionMethodModel> methods)
     {
-        var builder = new SourceBuilder();
+        using var builder = new SourceBuilder();
         builder.AutoGenerated();
         builder.EnableNullable();
         builder.Disable("CS0612, CS0618");
@@ -3339,7 +3656,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         builder.BeginScope();
 
         var first = true;
-        foreach (var (method, matches) in methods)
+        foreach (var method in methods)
         {
             if (!first)
             {
@@ -3347,7 +3664,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             }
 
             first = false;
-            EmitConventionMethod(builder, method, matches);
+            EmitConventionMethod(builder, method);
         }
 
         builder.EndScope();
@@ -3364,34 +3681,33 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
     }
 
     // TODO
-    private static void EmitConventionMethod(SourceBuilder builder, MethodModel method, List<(CandidateModel Candidate, PatternModel Pattern)> matches)
+    private static void EmitConventionMethod(SourceBuilder builder, ConventionMethodModel method)
     {
         var services = method.ParameterName;
         builder.Indent().Append(method.Signature).NewLine();
         builder.BeginScope();
 
-        foreach (var (candidate, pattern) in matches)
+        foreach (var registration in method.Registrations)
         {
-            var implementationType = candidate.Factory.ImplementationTypeName;
+            var implementationType = registration.Factory.ImplementationTypeName;
 
             // 属性登録と同一規則: 既定は実装のみ / As はサービス型を置換 / WithInterfaces は実装 + 委譲
             // Same rules as the lifetime attributes: implementation only by default, As replaces the service type,
             // WithInterfaces adds a delegate registration per directly declared interface.
-            if (pattern.AsTypeName is not null)
+            if (registration.ServiceType is not null)
             {
-                builder.Indent().Append(ServiceCollectionExtensionsReference).Append(".Add").Append(pattern.Lifetime).Append('<').Append(pattern.AsTypeName).Append(", ").Append(implementationType).Append(">(").Append(services).Append(");").NewLine();
-                continue;
+                builder.Indent().Append(ServiceCollectionExtensionsReference).Append(".Add").Append(registration.Lifetime).Append('<');
+                if (registration.AsTypeName is not null)
+                {
+                    builder.Append(registration.AsTypeName).Append(", ");
+                }
+
+                builder.Append(implementationType).Append(">(").Append(services).Append(");").NewLine();
             }
 
-            builder.Indent().Append(ServiceCollectionExtensionsReference).Append(".Add").Append(pattern.Lifetime).Append('<').Append(implementationType).Append(">(").Append(services).Append(");").NewLine();
-            if (!pattern.WithInterfaces)
+            foreach (var interfaceType in registration.Interfaces)
             {
-                continue;
-            }
-
-            foreach (var interfaceType in candidate.Interfaces)
-            {
-                EmitForwardingRegistration(builder, services, pattern.Lifetime, interfaceType.Name, implementationType);
+                EmitForwardingRegistration(builder, services, registration.Lifetime, interfaceType.Name, implementationType, null);
             }
         }
 

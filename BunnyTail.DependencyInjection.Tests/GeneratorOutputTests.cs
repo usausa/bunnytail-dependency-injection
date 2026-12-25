@@ -1,5 +1,7 @@
 namespace BunnyTail.DependencyInjection.Tests;
 
+using System.Text.RegularExpressions;
+
 using BunnyTail.DependencyInjection;
 using BunnyTail.DependencyInjection.Generator;
 
@@ -10,6 +12,20 @@ using SourceGenerateHelper.Testing;
 public sealed class GeneratorOutputTests
 {
     private static string Normalize(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n');
+
+    private const string LibraryRegistration =
+        """
+        using BunnyTail.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection;
+
+        namespace Demo;
+
+        public static partial class Registrations
+        {
+            [ComponentRegistration(Lifetime.Singleton, "Service$", Assembly = "Library", WithInterfaces = true)]
+            public static partial IServiceCollection AddLibrary(this IServiceCollection services);
+        }
+        """;
 
     private const string ImplicitUsings =
         """
@@ -267,6 +283,153 @@ public sealed class GeneratorOutputTests
         Assert.DoesNotContain("IInherited", generated, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("IDerived", "IDerived")]
+    [InlineData("IDerived, IBase", "IDerived", "IBase")]
+    public void OnlyDeclaredInterfaceIsForwarded(string declared, params string[] expected)
+    {
+        // Arrange
+        var source =
+            $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IBase;
+
+            public interface IDerived : IBase;
+
+            [Singleton(WithInterfaces = true)]
+            public sealed class FooService : {{declared}};
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, SelectForwardings(result.GeneratedSource("GeneratedComponents.g.cs")));
+        Assert.Equal(expected, SelectForwardings(result.GeneratedSource("Demo_Registrations.g.cs")));
+    }
+
+    [Fact]
+    public void LifecycleInterfaceIsNotForwarded()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IFirst;
+
+            public interface ISecond;
+
+            [Singleton(WithInterfaces = true)]
+            public sealed class FooService : System.IDisposable, IFirst, System.IAsyncDisposable, IInitializable, ISecond
+            {
+                public void Dispose()
+                {
+                }
+
+                public System.Threading.Tasks.ValueTask DisposeAsync() => default;
+
+                public void Initialize()
+                {
+                }
+            }
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(["IFirst", "ISecond"], SelectForwardings(result.GeneratedSource("GeneratedComponents.g.cs")));
+        Assert.Equal(["IFirst", "ISecond"], SelectForwardings(result.GeneratedSource("Demo_Registrations.g.cs")));
+    }
+
+    [Theory]
+    [InlineData("record FooService : IService;", "IService")]
+    [InlineData("record FooService : System.IEquatable<FooService>, IService;", "IService")]
+    [InlineData("record FooService : IEquatable<FooService>, IService;", "IEquatable<FooService>", "IService")]
+    [InlineData("record FooService : IService, System.IEquatable<int> { public bool Equals(int other) => false; }", "IService", "System.IEquatable<int>")]
+    [InlineData("class FooService : IService, System.IEquatable<FooService> { public bool Equals(FooService? other) => false; }", "IService", "System.IEquatable<FooService>")]
+    public void EquatableImplementedByRecordIsNotForwarded(string declaration, params string[] expected)
+    {
+        // Arrange
+        var library =
+            $$"""
+            #nullable enable
+            namespace Library;
+
+            public interface IBase;
+
+            public interface IService : IBase;
+
+            public interface IEquatable<T>;
+
+            public sealed {{declaration}}
+            """;
+        var source =
+            $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IBase;
+
+            public interface IService : IBase;
+
+            public interface IEquatable<T>;
+
+            [Singleton(WithInterfaces = true)]
+            [Singleton(Key = "primary", WithInterfaces = true)]
+            public sealed {{declaration}}
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+        var libraryResult = GeneratorTestHelper.RunWithLibrary(library, LibraryRegistration);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal([.. expected, .. expected], SelectForwardings(result.GeneratedSource("GeneratedComponents.g.cs")));
+        Assert.Equal(expected, SelectForwardings(result.GeneratedSource("Demo_Registrations.g.cs")));
+        Assert.Empty(libraryResult.Problems);
+        Assert.Equal(expected, SelectForwardings(libraryResult.AllGeneratedText));
+    }
+
+    private static IEnumerable<string> SelectForwardings(string generated) =>
+        generated
+            .Split("ForwardingServiceDescriptor(typeof(")
+            .Skip(1)
+            .Select(static x => x[..x.IndexOf("), ", StringComparison.Ordinal)]
+                .Replace("global::Demo.", string.Empty, StringComparison.Ordinal)
+                .Replace("global::Library.", string.Empty, StringComparison.Ordinal)
+                .Replace("global::", string.Empty, StringComparison.Ordinal));
+
     [Fact]
     public void ConventionDefaultRegistersImplementationOnly()
     {
@@ -344,6 +507,339 @@ public sealed class GeneratorOutputTests
         Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddTransient<global::Demo.IHandler, global::Demo.FooHandler>(services);", generated, StringComparison.Ordinal);
         Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddTransient<global::Demo.IHandler, global::Demo.BarHandler>(services);", generated, StringComparison.Ordinal);
         Assert.DoesNotContain("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddTransient<global::Demo.FooHandler>(services);", generated, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "", "Singleton<BarService>", "Scoped<FooService>")]
+    [InlineData("", ", WithInterfaces = true", "Singleton<BarService>", "Scoped<FooService>", "Scoped<IService> -> FooService")]
+    [InlineData("", ", As = typeof(IService)", "Singleton<FooService>", "Singleton<BarService>", "Scoped<IService, FooService>")]
+    [InlineData(", As = typeof(IService)", "", "Singleton<IService, FooService>", "Singleton<IService, BarService>", "Scoped<FooService>")]
+    [InlineData(", As = typeof(IService)", ", As = typeof(IService)", "Singleton<IService, BarService>", "Scoped<IService, FooService>")]
+    [InlineData(", As = typeof(IService)", ", WithInterfaces = true", "Singleton<IService, BarService>", "Scoped<FooService>", "Scoped<IService> -> FooService")]
+    [InlineData(", WithInterfaces = true", "", "Scoped<IService> -> FooService", "Singleton<BarService>", "Singleton<IService> -> BarService", "Scoped<FooService>")]
+    [InlineData(", WithInterfaces = true", ", As = typeof(FooService)", "Scoped<IService> -> FooService", "Singleton<BarService>", "Singleton<IService> -> BarService", "Scoped<FooService, FooService>")]
+    [InlineData(", WithInterfaces = true", ", As = typeof(IService)", "Singleton<FooService>", "Singleton<BarService>", "Singleton<IService> -> BarService", "Scoped<IService, FooService>")]
+    [InlineData(", WithInterfaces = true", ", WithInterfaces = true", "Singleton<BarService>", "Singleton<IService> -> BarService", "Scoped<FooService>", "Scoped<IService> -> FooService")]
+    public void LaterRegistrationOfSameServiceIsKept(string first, string second, params string[] expected)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public sealed class FooService : IService;
+
+            public sealed class BarService : IService;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$"{{first}})]
+                [ComponentRegistration(Lifetime.Scoped, "^Foo"{{second}})]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, SelectRegistrations(result.GeneratedSource("Demo_Registrations.g.cs")));
+    }
+
+    [Fact]
+    public void LaterRegistrationOfServiceWrittenDifferentlyIsKept()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IStore<T>;
+
+            public sealed class FooService : IStore<(int Id, string Name)>;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                [ComponentRegistration(Lifetime.Scoped, "Service$", As = typeof(IStore<(int, string)>))]
+                public static partial IServiceCollection AddDirectLast(this IServiceCollection services);
+
+                [ComponentRegistration(Lifetime.Singleton, "Service$", As = typeof(IStore<(int, string)>))]
+                [ComponentRegistration(Lifetime.Scoped, "Service$", WithInterfaces = true)]
+                public static partial IServiceCollection AddForwardingLast(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            ["Singleton<FooService>", "Scoped<IStore<(int, string)>, FooService>", "Scoped<FooService>", "Scoped<IStore<(int Id, string Name)>> -> FooService"],
+            SelectRegistrations(result.GeneratedSource("Demo_Registrations.g.cs")));
+    }
+
+    [Fact]
+    public void EachServiceIsKeptFromLastRegistration()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public interface IStore;
+
+            public sealed class FooService : IService, IStore;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                [ComponentRegistration(Lifetime.Scoped, "Service$", As = typeof(IStore))]
+                [ComponentRegistration(Lifetime.Transient, "Service$")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            ["Transient<IService> -> FooService", "Scoped<IStore, FooService>", "Transient<FooService>"],
+            SelectRegistrations(result.GeneratedSource("Demo_Registrations.g.cs")));
+    }
+
+    [Fact]
+    public void SameServiceIsRegisteredInEachMethodAndByAttribute()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            [Transient]
+            public sealed class FooService;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "^Foo")]
+                [ComponentRegistration(Lifetime.Singleton, "Service$")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+
+                [ComponentRegistration(Lifetime.Scoped, "^Foo")]
+                [ComponentRegistration(Lifetime.Scoped, "Service$")]
+                public static partial IServiceCollection AddScopedServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(["Transient<FooService>"], SelectRegistrations(result.GeneratedSource("GeneratedComponents.g.cs")));
+        Assert.Equal(["Singleton<FooService>", "Scoped<FooService>"], SelectRegistrations(result.GeneratedSource("Demo_Registrations.g.cs")));
+    }
+
+    [Theory]
+    [InlineData("Singleton", "Transient", true)]
+    [InlineData("Transient", "Singleton", false)]
+    public void LifetimeOfLaterRegistrationIsUsedByInlinedDependency(string first, string second, bool expected)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public sealed class FooService;
+
+            [Transient]
+            public sealed class Consumer(FooService service);
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.{{first}}, "Service$")]
+                [ComponentRegistration(Lifetime.{{second}}, "^Foo")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, result.GeneratedSource("GeneratedComponents.g.cs").Contains("InlinedDependency(typeof(global::Demo.FooService), typeof(global::Demo.FooService))", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EnumerableFactoryFollowsOrderOfKeptRegistrations()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IHandler;
+
+            public sealed class FooHandler : IHandler;
+
+            public sealed class BarHandler : IHandler;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Handler$", As = typeof(IHandler))]
+                [ComponentRegistration(Lifetime.Transient, "Handler$", As = typeof(IHandler))]
+                [ComponentRegistration(Lifetime.Transient, "^Foo", As = typeof(IHandler))]
+                public static partial IServiceCollection AddHandlers(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(["Transient<IHandler, BarHandler>", "Transient<IHandler, FooHandler>"], SelectRegistrations(result.GeneratedSource("Demo_Registrations.g.cs")));
+        Assert.Matches(@"new global::Demo\.IHandler\[\]\s*\{\s*new global::Demo\.BarHandler\(\),\s*new global::Demo\.FooHandler\(\)", result.GeneratedSource("GeneratedComponents.g.cs"));
+    }
+
+    [Fact]
+    public void EnumerableFactoryIsNotGeneratedForServiceWithForwarding()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IHandler;
+
+            public sealed class FooHandler : IHandler;
+
+            public sealed class BarHandler : IHandler;
+
+            public sealed class BazHandler : IHandler;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Transient, "^(Foo|Bar)Handler$", As = typeof(IHandler))]
+                [ComponentRegistration(Lifetime.Transient, "^BazHandler$", WithInterfaces = true)]
+                public static partial IServiceCollection AddHandlers(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            ["Transient<IHandler, FooHandler>", "Transient<IHandler, BarHandler>", "Transient<BazHandler>", "Transient<IHandler> -> BazHandler"],
+            SelectRegistrations(result.GeneratedSource("Demo_Registrations.g.cs")));
+        Assert.DoesNotContain("RegisterEnumerable(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PartialClassIsRegisteredOnceByPattern()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public sealed partial class FooService : IService;
+
+            public sealed partial class FooService;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(["Singleton<FooService>", "Singleton<IService> -> FooService"], SelectRegistrations(result.GeneratedSource("Demo_Registrations.g.cs")));
+    }
+
+    private static IEnumerable<string> SelectRegistrations(string generated) =>
+        Regex.Matches(
+                generated.Replace("global::Demo.", string.Empty, StringComparison.Ordinal),
+                @"ServiceCollectionServiceExtensions\.Add(\w+<.+>)\(services\);|ForwardingServiceDescriptor\(typeof\((.+)\), static .+\.GetRequiredService<(.+)>\(\), .+\.(\w+)\)\);")
+            .Select(static x => x.Groups[1].Success ? x.Groups[1].Value : $"{x.Groups[4].Value}<{x.Groups[2].Value}> -> {x.Groups[3].Value}");
+
+    [Fact]
+    public void ConventionServicesAreInlinedAndEnumerated()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IHandler;
+
+            public sealed class FooHandler : IHandler;
+
+            public sealed class BarHandler : IHandler;
+
+            public interface IFormatter;
+
+            public sealed class FooFormatter : IFormatter;
+
+            [Transient]
+            public sealed class Consumer(IFormatter formatter);
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Transient, "Handler$", As = typeof(IHandler))]
+                [ComponentRegistration(Lifetime.Transient, "Formatter$", As = typeof(IFormatter))]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .VerifyCompiles()
+            .Run(source);
+
+        // Assert
+        Assert.Empty(result.Diagnostics(["BTDI"]));
+
+        var generated = result.GeneratedSource("GeneratedComponents.g.cs");
+
+        Assert.Contains("InlinedDependency(typeof(global::Demo.IFormatter), typeof(global::Demo.FooFormatter))", generated, StringComparison.Ordinal);
+        Assert.Contains("new global::Demo.IHandler[]", generated, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -437,6 +933,9 @@ public sealed class GeneratorOutputTests
             [Singleton(WithInterfaces = true)]
             public sealed class AttributeComponent : IKept, IIgnored;
 
+            [Singleton(Key = "primary", WithInterfaces = true)]
+            public sealed class KeyedComponent : IKept, IIgnored;
+
             public sealed class ConventionService : IIgnored;
 
             public static partial class Registrations
@@ -447,19 +946,102 @@ public sealed class GeneratorOutputTests
             """;
 
         // Act
-        var result = GeneratorTestHelper.CreateRunner()
-            .WithGlobalOption("build_property._DependencyInjectionIgnoreInterface", "Demo.IIgnored")
-            .VerifyCompiles()
-            .Run(source);
+        var result = GeneratorTestHelper.CreateRunner("Demo.IIgnored").VerifyCompiles().Run(source);
 
         // Assert
         var components = result.GeneratedSource("GeneratedComponents.g.cs");
         Assert.Contains("services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::Demo.IKept), static provider =>", components, StringComparison.Ordinal);
+        Assert.Contains("services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::Demo.IKept), \"primary\", static (provider, key) =>", components, StringComparison.Ordinal);
         Assert.DoesNotContain("global::Demo.IIgnored", components, StringComparison.Ordinal);
 
         var registrations = result.GeneratedSource("Demo_Registrations.g.cs");
         Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<global::Demo.ConventionService>(services);", registrations, StringComparison.Ordinal);
         Assert.DoesNotContain("global::Demo.IIgnored", registrations, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Demo.IFirst,Demo.I画面")]
+    [InlineData("Demo.IFirst, Demo.I画面")]
+    [InlineData("Demo.IFirst;\r\n    Demo.I画面;")]
+    public void IgnoredInterfacesAreSeparatedByCommaOrSemicolon(string ignoreInterface)
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IFirst;
+
+            public interface I画面;
+
+            public interface IKept;
+
+            [Singleton(WithInterfaces = true)]
+            public sealed class Component : IFirst, I画面, IKept;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner(ignoreInterface).VerifyCompiles().Run(source);
+
+        // Assert
+        var components = result.GeneratedSource("GeneratedComponents.g.cs");
+        Assert.Contains("typeof(global::Demo.IKept)", components, StringComparison.Ordinal);
+        Assert.DoesNotContain("global::Demo.IFirst", components, StringComparison.Ordinal);
+        Assert.DoesNotContain("global::Demo.I画面", components, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("IStore<string?>", "Demo.IStore<string>")]
+    [InlineData("IStore<string?>", "Demo.IStore<string?>")]
+    [InlineData("IStore<delegate*<string?>[]>", "Demo.IStore<delegate*<string>[]>")]
+    public void IgnoredInterfaceIsMatchedWithOrWithoutNullableAnnotation(string interfaceName, string ignoreInterface)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IStore<T>;
+
+            public interface IKept;
+
+            [Singleton(WithInterfaces = true)]
+            public sealed unsafe class Component : {{interfaceName}}, IKept;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner(ignoreInterface).WithAssemblyName("Demo").WithAllowUnsafe().Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(["IKept"], SelectForwardings(result.GeneratedSource("GeneratedComponents.g.cs")));
+    }
+
+    [Theory]
+    [InlineData("Singleton")]
+    [InlineData("Singleton(Key = \"primary\")")]
+    [InlineData("Singleton(As = typeof(IFoo), WithInterfaces = true)")]
+    [InlineData("Singleton(As = typeof(IFoo), Key = \"primary\", WithInterfaces = true)")]
+    public void InterfaceIsNotForwardedByDefaultOrWithAs(string attribute)
+    {
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IFoo;
+
+            [{{attribute}}]
+            public sealed class Foo : IFoo;
+            """;
+
+        var result = GeneratorTestHelper.CreateRunner()
+            .VerifyCompiles()
+            .Run(source);
+
+        Assert.DoesNotContain("ForwardingServiceDescriptor", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
     }
 
     //--------------------------------------------------------------------------------
@@ -493,6 +1075,36 @@ public sealed class GeneratorOutputTests
         Assert.Contains("RegisterKeyed(", generated, StringComparison.Ordinal);
         Assert.Contains("static (provider, key) =>", generated, StringComparison.Ordinal);
         Assert.Contains("(string)key!", generated, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("AddTransient<Component>()", 0)]
+    [InlineData("AddKeyedTransient<Component>(1)", 1)]
+    public void FactoryWithServiceKeyIsGeneratedForKeyedRegistration(string registration, int expected)
+    {
+        // Arrange
+        var source = $$"""
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public sealed class Component([ServiceKey] object key)
+            {
+                public object Key => key;
+            }
+
+            public static class Registrations
+            {
+                public static void Configure(IServiceCollection services) => services.{{registration}};
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, Regex.Count(result.AllGeneratedText, "GeneratedFactoryRegistry.Register"));
     }
 
     [Fact]
@@ -565,6 +1177,129 @@ public sealed class GeneratorOutputTests
 
         Assert.Contains("RegisterKeyed(", generated, StringComparison.Ordinal);
         Assert.Contains("Leaf = scope.GetRequiredKeyedService<global::Demo.ILeaf>(\"right\"),", generated, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("\"primary\"", "\"primary\"")]
+    [InlineData("1L", "1L")]
+    [InlineData("Kind.B", "global::Demo.Kind.B")]
+    [InlineData("(Kind)5", "(global::Demo.Kind)(5)")]
+    [InlineData("typeof(ILeaf)", "typeof(global::Demo.ILeaf)")]
+    [InlineData("typeof(IStore<>)", "typeof(global::Demo.IStore<>)")]
+    public void KeyThatCanBeWrittenIsWritten(string key, string expected)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface ILeaf;
+
+            internal enum Kind { A, B }
+
+            internal interface IStore<T>;
+
+            [Singleton(Key = {{key}}, WithInterfaces = true)]
+            public sealed class Leaf : ILeaf;
+
+            [Transient]
+            public sealed class Consumer([FromKeyedServices({{key}})] ILeaf leaf)
+            {
+                public ILeaf Constructed { get; } = leaf;
+
+                [Inject(Key = {{key}})]
+                public ILeaf Injected { get; set; } = default!;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        var generated = result.GeneratedSource("GeneratedComponents.g.cs");
+
+        Assert.Empty(result.Problems);
+        Assert.Contains($"AddKeyedSingleton<global::Demo.Leaf>(services, {expected});", generated, StringComparison.Ordinal);
+        Assert.Contains($"ForwardingServiceDescriptor(typeof(global::Demo.ILeaf), {expected}, ", generated, StringComparison.Ordinal);
+        Assert.Equal(2, Regex.Count(generated, Regex.Escape($"scope.GetRequiredKeyedService<global::Demo.ILeaf>({expected})")));
+        Assert.DoesNotContain("GetCustomAttributes", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NullKeyIsTreatedAsNoKey()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface ILeaf;
+
+            [Singleton(As = typeof(ILeaf), Key = null)]
+            public sealed class Leaf : ILeaf;
+
+            [Transient]
+            public sealed class Consumer([FromKeyedServices(null)] ILeaf leaf)
+            {
+                public ILeaf Constructed { get; } = leaf;
+
+                [Inject(Key = null)]
+                public ILeaf Injected { get; set; } = default!;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        var generated = result.GeneratedSource("GeneratedComponents.g.cs");
+
+        Assert.Empty(result.Problems);
+        Assert.Contains("AddSingleton<global::Demo.ILeaf, global::Demo.Leaf>(services);", generated, StringComparison.Ordinal);
+        Assert.Contains("typeof(global::Demo.Consumer),", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain("Keyed", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void KeyReadFromAttributeIsSharedWithForwarding()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IFoo;
+
+            public interface IBar;
+
+            [Transient]
+            [Transient(Key = Kind.B, WithInterfaces = true, Tracking = DisposableTracking.Disabled)]
+            public sealed class Component : IFoo, IBar
+            {
+                private enum Kind { A, B }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        var generated = result.GeneratedSource("GeneratedComponents.g.cs");
+
+        Assert.Empty(result.Problems);
+        Assert.Contains(
+            "var serviceKey = ((global::BunnyTail.DependencyInjection.TransientAttribute)typeof(global::Demo.Component).GetCustomAttributes(typeof(global::BunnyTail.DependencyInjection.TransientAttribute), false)[1]).Key;",
+            generated,
+            StringComparison.Ordinal);
+        Assert.Contains("AddKeyedTransient<global::Demo.Component>(services, serviceKey, global::BunnyTail.DependencyInjection.DisposableTracking.Disabled);", generated, StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Demo.IFoo), serviceKey, ", generated, StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Demo.IBar), serviceKey, ", generated, StringComparison.Ordinal);
+        Assert.Equal(1, Regex.Count(generated, "GetCustomAttributes"));
     }
 
     //--------------------------------------------------------------------------------
@@ -856,6 +1591,110 @@ public sealed class GeneratorOutputTests
         Assert.Contains("global::BunnyTail.DependencyInjection.Tests.Components.MultiLeafA", generated, StringComparison.Ordinal);
         var components = result.GeneratedSource("GeneratedComponents.g.cs");
         Assert.Contains("typeof(global::BunnyTail.DependencyInjection.Tests.Components.MultiLeafA)", components, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("IDerived", "IDerived")]
+    [InlineData("IBase, IDerived", "IBase", "IDerived")]
+    [InlineData("IBase, IDerived, IOther", "IBase", "IDerived", "IOther")]
+    [InlineData("IOther, IDerived", "IOther", "IDerived")]
+    [InlineData("IDerived, IOther, IRoot", "IDerived", "IOther")]
+    [InlineData("IItems", "IItems")]
+    [InlineData("IItems, IStore<int>", "IItems", "IStore<int>")]
+    public void InheritedInterfaceInReferencedAssemblyIsNotForwarded(string declared, params string[] expected)
+    {
+        // Arrange
+        var library =
+            $$"""
+            #nullable enable
+            namespace Library;
+
+            public interface IRoot;
+
+            public interface IBase : IRoot;
+
+            public interface IDerived : IBase;
+
+            public interface IOther;
+
+            public interface IStore<T>;
+
+            public interface IItems : IStore<(int Id, string? Name)>;
+
+            public sealed class FooService : {{declared}};
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithLibrary(library, LibraryRegistration);
+        var projectResult = GeneratorTestHelper.RunWithLibrary(library, LibraryRegistration, isProject: true);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, SelectForwardings(result.AllGeneratedText));
+        Assert.Empty(projectResult.Problems);
+        Assert.Equal(result.AllGeneratedText, projectResult.AllGeneratedText);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileLocalClassInReferencedAssemblyIsNotRegistered(bool isProject)
+    {
+        // Arrange
+        const string library =
+            """
+            [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Demo")]
+
+            namespace Library;
+
+            internal sealed class FooService;
+
+            file sealed class LocalService;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithLibrary(library, LibraryRegistration, isProject);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("AddSingleton<global::Library.FooService>(services);", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("LocalService", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AsInheritedInterfaceInReferencedAssemblyIsRegistered()
+    {
+        // Arrange
+        const string library =
+            """
+            namespace Library;
+
+            public interface IBase;
+
+            public interface IDerived : IBase;
+
+            public sealed class FooService : IDerived;
+            """;
+        const string source =
+            """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", Assembly = "Library", As = typeof(Library.IBase))]
+                public static partial IServiceCollection AddLibrary(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithLibrary(library, source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("AddSingleton<global::Library.IBase, global::Library.FooService>(services);", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
     //--------------------------------------------------------------------------------
@@ -1157,5 +1996,156 @@ public sealed class GeneratorOutputTests
         Assert.Contains("DependencyPlan(typeof(global::Demo.Value))", generated, StringComparison.Ordinal);
         Assert.DoesNotContain("DependencyPlan(typeof(global::Demo.Value), typeof(global::Demo.Value))", generated, StringComparison.Ordinal);
         Assert.DoesNotContain("new global::Demo.Value(", generated, StringComparison.Ordinal);
+    }
+
+    //--------------------------------------------------------------------------------
+    // Order
+    //--------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("<global::Demo.", "Component>(services)")]
+    [InlineData("<global::Demo.", "Service>(services)")]
+    [InlineData("new global::Demo.", "Item()")]
+    public void OutputOrderFollowsFilePathAndPosition(string prefix, string suffix)
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            [Scoped]
+            public sealed class ThirdComponent;
+
+            [Singleton]
+            public sealed class FourthComponent;
+
+            public sealed class ThirdService;
+
+            public sealed class FourthService;
+
+            public sealed class ThirdItem;
+
+            public sealed class FourthItem;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+
+                public static void Configure(IServiceCollection services)
+                {
+                    services.AddTransient<ThirdItem>();
+                    services.AddTransient<FourthItem>();
+                }
+            }
+            """;
+
+        const string addedSource = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            [Transient]
+            public sealed class FirstComponent;
+
+            [Singleton]
+            public sealed class SecondComponent;
+
+            public sealed class FirstService;
+
+            public sealed class SecondService;
+
+            public sealed class FirstItem;
+
+            public sealed class SecondItem;
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    services.AddTransient<FirstItem>();
+                    services.AddTransient<SecondItem>();
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunIncremental(source, addedSource);
+
+        // Assert
+        string[] names = ["First", "Second", "Third", "Fourth"];
+        var positions = names.Select(x => result.SecondGeneratedText.IndexOf($"{prefix}{x}{suffix}", StringComparison.Ordinal)).ToArray();
+        Assert.DoesNotContain(-1, positions);
+        Assert.Equal(positions.Order(), positions);
+    }
+
+    [Fact]
+    public void ConventionOrderFollowsPositionAcrossNamespaces()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            public sealed class FirstService;
+
+            namespace Demo
+            {
+                public sealed class SecondService;
+            }
+
+            public sealed class ThirdService;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .VerifyCompiles()
+            .Run(source);
+
+        // Assert
+        var generated = result.GeneratedSource("Registrations.g.cs");
+
+        string[] names = ["FirstService", "Demo.SecondService", "ThirdService"];
+        var positions = names.Select(x => generated.IndexOf($".AddSingleton<global::{x}>(services)", StringComparison.Ordinal)).ToArray();
+        Assert.DoesNotContain(-1, positions);
+        Assert.Equal(positions.Order(), positions);
+    }
+
+    [Fact]
+    public void LifetimesOnSameClassAreRegisteredInOrder()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            [Transient]
+            [Scoped]
+            [Singleton]
+            public sealed class Component;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .VerifyCompiles()
+            .Run(source);
+
+        // Assert
+        var generated = result.GeneratedSource("GeneratedComponents.g.cs");
+
+        string[] lifetimes = ["Singleton", "Scoped", "Transient"];
+        var positions = lifetimes.Select(x => generated.IndexOf($".Add{x}<global::Demo.Component>(services)", StringComparison.Ordinal)).ToArray();
+        Assert.DoesNotContain(-1, positions);
+        Assert.Equal(positions.Order(), positions);
     }
 }

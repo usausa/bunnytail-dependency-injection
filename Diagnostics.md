@@ -12,6 +12,8 @@
 | BTDI0006 | ⚠️ Warning | Assembly named on `[ComponentRegistration]` is not referenced by the project | Add a reference to the assembly, or remove the `Assembly` specification |
 | BTDI0007 | ⚠️ Warning | `As` and `WithInterfaces` are combined, so the interface delegate has no implementation registration to resolve | Specify either `As` or `WithInterfaces`, not both |
 | BTDI0008 | ⚠️ Warning | `[GenerateComponentFactory]` target is not a publicly accessible concrete class with a usable public constructor | Make the target a public concrete class and give it a usable public constructor |
+| BTDI0009 | ❌ Error | Component has no public constructor, so the container cannot create it and it is not registered | Add a public constructor, or remove the lifetime attribute |
+| BTDI0010 | ⚠️ Warning | An interface to register by `WithInterfaces` cannot be referred to from the generated code (`private` or `protected` nested, `file`-local, `internal` to the referenced assembly, in an assembly that is not referenced, or marked `[Obsolete]` as an error), or uses such a type, so it is not registered | Make the interface accessible from the assembly, reference the assembly that contains it, or add it to the `DependencyInjectionIgnoreInterface` MSBuild property |
 
 ## Convention matching
 
@@ -19,6 +21,7 @@
 |---|---|---|---|
 | BTDI0101 | ⚠️ Warning | A class matched by the pattern cannot be referred to from the generated code (`private` or `protected` nested, `file`-local, or nested in a generic type), so it is not registered | Make the class accessible from the assembly, or narrow the pattern |
 | BTDI0102 | ⚠️ Warning | Registration pattern matched no type, so the method registers nothing | Review the `Pattern`, `Namespace` and `Assembly` specifications |
+| BTDI0103 | ⚠️ Warning | A class matched by the pattern has no public constructor, so the container cannot create it and it is not registered | Add a public constructor, or narrow the pattern |
 
 ## Component factory
 

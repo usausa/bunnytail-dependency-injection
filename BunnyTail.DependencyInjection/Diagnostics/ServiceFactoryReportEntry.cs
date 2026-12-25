@@ -64,9 +64,11 @@ public sealed class ServiceFactoryReportEntry
         // ReSharper disable once LoopCanBeConvertedToQuery
         foreach (var parameter in constructor.GetParameters())
         {
+            var fromKeyed = parameter.GetCustomAttribute<FromKeyedServicesAttribute>();
             if (parameter.HasDefaultValue ||
                 (parameter.GetCustomAttribute<ServiceKeyAttribute>() is not null) ||
-                (parameter.GetCustomAttribute<FromKeyedServicesAttribute>() is { LookupMode: ServiceKeyLookupMode.InheritKey }))
+                (fromKeyed is { LookupMode: ServiceKeyLookupMode.InheritKey }) ||
+                ((fromKeyed?.Key is { } key) && !IsVisibleKey(key)))
             {
                 return false;
             }
@@ -74,6 +76,9 @@ public sealed class ServiceFactoryReportEntry
 
         return true;
     }
+
+    private static bool IsVisibleKey(object key) =>
+        (key is not Array) && ((key as Type) ?? key.GetType()).IsVisible;
 
     private static ConstructorInfo? SelectConstructor([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type type)
     {

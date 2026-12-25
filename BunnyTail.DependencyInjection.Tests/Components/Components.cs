@@ -98,6 +98,15 @@ public sealed class MultiLeafA : IMultiLeaf;
 [Transient(As = typeof(IMultiLeaf))]
 public sealed class MultiLeafB : IMultiLeaf;
 
+// Class without a public constructor
+
+public sealed class InternalConstructorLeaf
+{
+    internal InternalConstructorLeaf()
+    {
+    }
+}
+
 // Lazy dependency filling
 
 [Singleton]
@@ -232,6 +241,14 @@ public sealed class KeyedPropertyConsumer : IKeyedPropertyConsumer
     public IKeyedLeaf Leaf { get; set; } = default!;
 }
 
+public interface IKeyedReader;
+
+public interface IKeyedWriter;
+
+[Singleton(Key = "first", WithInterfaces = true)]
+[Singleton(Key = "second", WithInterfaces = true)]
+public sealed class KeyedStore : IKeyedReader, IKeyedWriter;
+
 // Add* calls
 
 public interface IUntrackedProbe;
@@ -317,6 +334,23 @@ public sealed class ReflectionPropertyComponent
 {
     [Inject]
     public ReflectionLeaf1 Leaf { get; set; } = default!;
+}
+
+public abstract class ReflectionPropertyBase
+{
+    public virtual ReflectionLeaf1 Leaf { get; set; } = default!;
+}
+
+public sealed class ReflectionOverriddenPropertyComponent : ReflectionPropertyBase
+{
+    [Inject]
+    public override ReflectionLeaf1 Leaf => base.Leaf;
+}
+
+public sealed class ReflectionHidingPropertyComponent : ReflectionPropertyBase
+{
+    [Inject]
+    public new ReflectionLeaf1 Leaf => base.Leaf;
 }
 
 public sealed class ReflectionThrowingPropertyComponent

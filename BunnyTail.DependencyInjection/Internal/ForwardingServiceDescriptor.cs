@@ -11,4 +11,9 @@ public sealed class ForwardingServiceDescriptor : ServiceDescriptor
         : base(serviceType, factory, lifetime)
     {
     }
+
+    public ForwardingServiceDescriptor(Type serviceType, object? serviceKey, Func<IServiceProvider, object?, object> factory, ServiceLifetime lifetime)
+        : base(serviceType, serviceKey, factory, lifetime)
+    {
+    }
 }

@@ -5,6 +5,7 @@ using SourceGenerateHelper;
 internal sealed record FactoryModel(
     string ImplementationType,
     string ImplementationTypeName,
+    bool HasPublicConstructor,
     bool EligibleUnkeyed,
     bool EligibleKeyed,
     bool AmbiguousConstructor,

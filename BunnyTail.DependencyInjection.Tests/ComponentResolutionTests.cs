@@ -171,6 +171,9 @@ public sealed class ComponentResolutionTests
     [InlineData(typeof(GenericArgumentProbe<HiddenArgumentProbe>), null)]
     [InlineData(typeof(UntrackedProbe), "probe")]
     [InlineData(typeof(ConstructorMismatchProbe), null)]
+    [InlineData(typeof(HiddenEnumKeyProbe), null)]
+    [InlineData(typeof(HiddenTypeKeyProbe), null)]
+    [InlineData(typeof(ArrayKeyProbe), null)]
     public void FactoryReportSkipsRegistrationWithoutUsableGeneratedFactory(Type type, string? key)
     {
         // Arrange
@@ -257,6 +260,71 @@ public sealed class ComponentResolutionTests
         public SingletonComponent Component { get; }
 
         public UntrackedProbe? Probe { get; }
+    }
+
+    public sealed class HiddenEnumKeyProbe
+    {
+        public HiddenEnumKeyProbe([FromKeyedServices(HiddenKind.Value)] IEnumerable<SingletonComponent> components)
+        {
+            Components = components;
+        }
+
+        public IEnumerable<SingletonComponent> Components { get; }
+
+        private enum HiddenKind
+        {
+            Value
+        }
+    }
+
+    public sealed class HiddenTypeKeyProbe
+    {
+        public HiddenTypeKeyProbe([FromKeyedServices(typeof(HiddenArgumentProbe))] IEnumerable<SingletonComponent> components)
+        {
+            Components = components;
+        }
+
+        public IEnumerable<SingletonComponent> Components { get; }
+    }
+
+    public sealed class ArrayKeyProbe
+    {
+        public ArrayKeyProbe([FromKeyedServices(new[] { 1 })] IEnumerable<SingletonComponent> components)
+        {
+            Components = components;
+        }
+
+        public IEnumerable<SingletonComponent> Components { get; }
+    }
+
+    [Fact]
+    public void FactoryReportSuggestsTypeWithVisibleKeys()
+    {
+        // Arrange
+        var services = new ServiceCollection().AddGeneratedComponents();
+        services.Add(ServiceDescriptor.Describe(typeof(VisibleKeyProbe), typeof(VisibleKeyProbe), ServiceLifetime.Transient));
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act
+        var entry = provider.CreateFactoryReport().First(static x => x.ImplementationType == typeof(VisibleKeyProbe));
+
+        // Assert
+        Assert.Equal(ServiceFactoryStatus.RuntimeFallback, entry.Status);
+        Assert.True(entry.CanGenerateFactory);
+    }
+
+    public sealed class VisibleKeyProbe
+    {
+        public VisibleKeyProbe(
+            [FromKeyedServices(null)] IEnumerable<SingletonComponent> first,
+            [FromKeyedServices("text")] IEnumerable<SingletonComponent> second,
+            [FromKeyedServices(DayOfWeek.Monday)] IEnumerable<SingletonComponent> third,
+            [FromKeyedServices(typeof(SingletonComponent))] IEnumerable<SingletonComponent> fourth)
+        {
+            Components = [.. first, .. second, .. third, .. fourth];
+        }
+
+        public IEnumerable<SingletonComponent> Components { get; }
     }
 
     [Fact]
@@ -408,6 +476,39 @@ public sealed class ComponentResolutionTests
         // Assert
         Assert.IsType<PrimaryKeyedComponent>(service);
         Assert.Null(provider.GetService<IKeyedService>());
+    }
+
+    [Fact]
+    public void KeyedForwardedInterfacesAreSameInstancePerKey()
+    {
+        using var provider = CreateProvider();
+
+        var first = provider.GetRequiredKeyedService<KeyedStore>("first");
+        var second = provider.GetRequiredKeyedService<KeyedStore>("second");
+
+        Assert.NotSame(first, second);
+        Assert.Same(first, provider.GetRequiredKeyedService<IKeyedReader>("first"));
+        Assert.Same(first, provider.GetRequiredKeyedService<IKeyedWriter>("first"));
+        Assert.Same(second, provider.GetRequiredKeyedService<IKeyedReader>("second"));
+        Assert.Same(first, Assert.Single(provider.GetKeyedServices<IKeyedReader>("first")));
+        Assert.Null(provider.GetKeyedService<IKeyedReader>("third"));
+        Assert.Null(provider.GetService<IKeyedReader>());
+    }
+
+    [Theory]
+    [InlineData(typeof(IForwardSingletonProbe), null, ServiceLifetime.Singleton)]
+    [InlineData(typeof(IForwardScopedProbe), null, ServiceLifetime.Scoped)]
+    [InlineData(typeof(IForwardTransientProbe), null, ServiceLifetime.Transient)]
+    [InlineData(typeof(IForwardKeyedProbe), "singleton", ServiceLifetime.Singleton)]
+    [InlineData(typeof(IForwardKeyedProbe), "scoped", ServiceLifetime.Scoped)]
+    [InlineData(typeof(IForwardKeyedProbe), "transient", ServiceLifetime.Transient)]
+    public void ForwardedInterfaceIsRegisteredWithTheLifetimeOfTheImplementation(Type serviceType, string? key, ServiceLifetime lifetime)
+    {
+        var services = new ServiceCollection().AddGeneratedComponents();
+
+        var descriptor = Assert.Single(services, x => (x.ServiceType == serviceType) && Equals(x.ServiceKey, key));
+
+        Assert.Equal(lifetime, descriptor.Lifetime);
     }
 
     [Fact]
@@ -707,6 +808,36 @@ public sealed class ComponentResolutionTests
         // Assert
         Assert.Equal(ServiceFactoryStatus.RuntimeFallback, provider.CreateFactoryReport().First(static x => x.ServiceType == typeof(ReflectionPropertyComponent)).Status);
         Assert.Same(provider.GetRequiredService<ReflectionLeaf1>(), component.Leaf);
+    }
+
+    [Fact]
+    public void ReflectionPathInjectsOverriddenPropertyWithInheritedSetter()
+    {
+        // Arrange
+        IServiceCollection services = new ServiceCollection();
+        services.Add(ServiceDescriptor.Describe(typeof(ReflectionLeaf1), typeof(ReflectionLeaf1), ServiceLifetime.Singleton));
+        services.Add(ServiceDescriptor.Describe(typeof(ReflectionOverriddenPropertyComponent), typeof(ReflectionOverriddenPropertyComponent), ServiceLifetime.Transient));
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act
+        var component = provider.GetRequiredService<ReflectionOverriddenPropertyComponent>();
+
+        // Assert
+        Assert.Equal(ServiceFactoryStatus.RuntimeFallback, provider.CreateFactoryReport().First(static x => x.ServiceType == typeof(ReflectionOverriddenPropertyComponent)).Status);
+        Assert.Same(provider.GetRequiredService<ReflectionLeaf1>(), component.Leaf);
+    }
+
+    [Fact]
+    public void ReflectionPathThrowsForPropertyThatHidesSetter()
+    {
+        // Arrange
+        IServiceCollection services = new ServiceCollection();
+        services.Add(ServiceDescriptor.Describe(typeof(ReflectionLeaf1), typeof(ReflectionLeaf1), ServiceLifetime.Singleton));
+        services.Add(ServiceDescriptor.Describe(typeof(ReflectionHidingPropertyComponent), typeof(ReflectionHidingPropertyComponent), ServiceLifetime.Transient));
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act & Assert
+        Assert.Throws<InvalidOperationException>(provider.GetRequiredService<ReflectionHidingPropertyComponent>);
     }
 
     [Fact]

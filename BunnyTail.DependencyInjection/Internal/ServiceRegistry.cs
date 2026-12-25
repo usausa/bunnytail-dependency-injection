@@ -856,6 +856,13 @@ internal sealed class ServiceRegistry
             }
 
             var setter = property.SetMethod;
+            if ((setter is null) &&
+                (implType.GetMethod("set_" + property.Name, BindingFlags.Public | BindingFlags.Instance, [property.PropertyType]) is { } inherited) &&
+                (inherited.GetBaseDefinition().DeclaringType == property.GetMethod!.GetBaseDefinition().DeclaringType))
+            {
+                setter = inherited;
+            }
+
             if ((setter is null) || !setter.IsPublic)
             {
                 throw new InvalidOperationException($"[Inject] property must have a public setter. type=[{implType}] property=[{property.Name}]");

@@ -5,10 +5,10 @@ using System.Collections.Immutable;
 using SourceGenerateHelper;
 
 internal sealed record GenerationInput(
-    ImmutableArray<Result<ComponentModel>> Singletons,
-    ImmutableArray<Result<ComponentModel>> Scopeds,
-    ImmutableArray<Result<ComponentModel>> Transients,
-    ImmutableArray<Result<CollectedModel>> Collected,
+    ImmutableArray<Result<ComponentTargetModel>> Singletons,
+    ImmutableArray<Result<ComponentTargetModel>> Scopeds,
+    ImmutableArray<Result<ComponentTargetModel>> Transients,
+    ImmutableArray<Result<CollectedTargetModel>> Collected,
     ImmutableArray<Result<MethodModel>> Methods,
     EquatableArray<CandidateModel> Candidates,
     ImmutableArray<Result<FactoryModel>> GenerateComponentFactoryTargets,

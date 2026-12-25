@@ -14,6 +14,10 @@ public static partial class ConventionRegistration
     [ComponentRegistration(Lifetime.Scoped, "Repository$")]
     public static partial IServiceCollection AddConventionRepositories(this IServiceCollection services);
 
+    [ComponentRegistration(Lifetime.Singleton, "ConventionJob$", WithInterfaces = true)]
+    [ComponentRegistration(Lifetime.Scoped, "^Scoped.+Job$")]
+    public static partial IServiceCollection AddConventionJobs(this IServiceCollection services);
+
     // Generated with the declared accessibility
 
     [ComponentRegistration(Lifetime.Transient, "Gadget$")]

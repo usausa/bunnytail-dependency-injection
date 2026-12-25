@@ -5,6 +5,4 @@ internal sealed record CollectedModel(
     string ServiceType,
     string ServiceTypeName,
     string? Lifetime,
-    int Kind,
-    string FilePath,
-    int SpanStart);
+    int Kind);

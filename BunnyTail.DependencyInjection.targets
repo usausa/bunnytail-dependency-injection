@@ -7,7 +7,7 @@
   <Target Name="ComputeDependencyInjectionIgnoreInterface"
           BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun">
     <PropertyGroup>
-      <_DependencyInjectionIgnoreInterface>$(DependencyInjectionIgnoreInterface.Replace('%', '%2525').Replace('#', '%2523').Replace(';', '%253B').Replace('%0D', '%250D').Replace('%0A', '%250A'))</_DependencyInjectionIgnoreInterface>
+      <_DependencyInjectionIgnoreInterface>$([MSBuild]::ConvertToBase64('$(DependencyInjectionIgnoreInterface)'))</_DependencyInjectionIgnoreInterface>
     </PropertyGroup>
   </Target>
 

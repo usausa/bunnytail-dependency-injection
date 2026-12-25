@@ -48,6 +48,8 @@ using (var provider = services.BuildGeneratedServiceProvider())
     // The annotation says non-null, yet the value is default! before injection, so checking it verifies injection actually happened
     // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
     Assert(t1.Prop is not null, "inject property");
+    // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+    Assert(provider.GetRequiredService<AotOverriddenProperty>().Prop is not null, "inject property with inherited setter");
 
     // Scoped
     using (var scope = provider.CreateScope())
@@ -56,6 +58,9 @@ using (var provider = services.BuildGeneratedServiceProvider())
         var sc2 = scope.ServiceProvider.GetRequiredService<IAotScoped>();
         Assert(ReferenceEquals(sc1, sc2), "scoped identity in scope");
         Assert(ReferenceEquals(sc1, scope.ServiceProvider.GetRequiredService<AotScoped>()), "forwarded interface identity");
+
+        var forwarded = scope.ServiceProvider.GetRequiredKeyedService<IAotKeyedForward>("store");
+        Assert(ReferenceEquals(forwarded, scope.ServiceProvider.GetRequiredKeyedService<AotKeyedForward>("store")), "keyed forwarded interface identity");
     }
 
     // Transient graph (inlined factory)
@@ -148,6 +153,7 @@ Assert(!activated.Disposed, "activated instance is caller owned");
 var runtimeServices = new ServiceCollection().AddGeneratedComponents();
 AddRuntime<AotRuntimeLeaf>(runtimeServices, ServiceLifetime.Singleton);
 AddRuntime<AotRuntimeComponent>(runtimeServices, ServiceLifetime.Transient);
+AddRuntime<AotRuntimeOverriddenProperty>(runtimeServices, ServiceLifetime.Transient);
 GeneratedFactoryRegistry.RegisterInitializer(typeof(AotRuntimeComponent), nameof(AotRuntimeComponent.Setup));
 using (var provider = runtimeServices.BuildGeneratedServiceProvider())
 {
@@ -156,6 +162,7 @@ using (var provider = runtimeServices.BuildGeneratedServiceProvider())
     Assert(ReferenceEquals(runtime.Leaf, provider.GetRequiredService<AotRuntimeLeaf>()), "runtime path constructor injection");
     Assert(ReferenceEquals(runtime.Singleton, provider.GetRequiredService<AotSingleton>()), "runtime path second constructor argument");
     Assert(ReferenceEquals(runtime.Prop, provider.GetRequiredService<AotPropDependency>()), "runtime path inject property");
+    Assert(ReferenceEquals(provider.GetRequiredService<AotRuntimeOverriddenProperty>().Prop, runtime.Prop), "runtime path inject property with inherited setter");
     Assert(runtime.Initialized, "runtime path post construct");
 }
 
@@ -167,6 +174,8 @@ namespace BunnyTail.DependencyInjection.AotTests
     public interface IAotScoped;
 
     public interface IAotKeyed;
+
+    public interface IAotKeyedForward;
 
     public interface IAotMulti;
 
@@ -185,8 +194,23 @@ namespace BunnyTail.DependencyInjection.AotTests
         public AotPropDependency Prop { get; set; } = default!;
     }
 
+    public abstract class AotPropertyBase
+    {
+        public virtual AotPropDependency Prop { get; set; } = default!;
+    }
+
+    [Transient]
+    public sealed class AotOverriddenProperty : AotPropertyBase
+    {
+        [Inject]
+        public override AotPropDependency Prop => base.Prop;
+    }
+
     [Scoped(WithInterfaces = true)]
     public sealed class AotScoped : IAotScoped;
+
+    [Scoped(Key = "store", WithInterfaces = true)]
+    public sealed class AotKeyedForward : IAotKeyedForward;
 
     [Singleton(PostConstruct = nameof(Setup))]
     public sealed class AotPostConstruct
@@ -305,5 +329,11 @@ namespace BunnyTail.DependencyInjection.AotTests
         public bool Initialized { get; private set; }
 
         public void Setup() => Initialized = true;
+    }
+
+    public sealed class AotRuntimeOverriddenProperty : AotPropertyBase
+    {
+        [Inject]
+        public override AotPropDependency Prop => base.Prop;
     }
 }

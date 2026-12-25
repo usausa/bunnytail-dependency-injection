@@ -2,4 +2,5 @@ namespace BunnyTail.DependencyInjection.Generator.Models;
 
 internal sealed record TypeNameModel(
     string Key,
-    string Name);
+    string Name,
+    bool IsReferable);

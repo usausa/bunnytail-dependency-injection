@@ -76,6 +76,23 @@ internal static class Diagnostics
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    public static DiagnosticDescriptor ComponentMissingPublicConstructor { get; } = new(
+        id: "BTDI0009",
+        title: "Component missing public constructor",
+        messageFormat: "Component has no public constructor, and is not registered. type=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        customTags: DiagnosticTags.NotSuppressible);
+
+    public static DiagnosticDescriptor InterfaceNotReferable { get; } = new(
+        id: "BTDI0010",
+        title: "Interface not referable",
+        messageFormat: "Interface cannot be referred to from the generated code, and is not registered. interface=[{0}], type=[{1}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     // Convention matching (01xx)
 
     public static DiagnosticDescriptor CandidateNotReferable { get; } = new(
@@ -90,6 +107,14 @@ internal static class Diagnostics
         id: "BTDI0102",
         title: "Pattern matched no type",
         messageFormat: "No type matched the pattern. pattern=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static DiagnosticDescriptor CandidateMissingPublicConstructor { get; } = new(
+        id: "BTDI0103",
+        title: "Class missing public constructor",
+        messageFormat: "Class matched by the pattern has no public constructor, and is not registered. class=[{0}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);

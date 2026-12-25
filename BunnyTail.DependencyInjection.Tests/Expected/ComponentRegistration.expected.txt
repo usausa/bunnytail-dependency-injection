@@ -227,6 +227,11 @@ public static class GeneratedComponents
                 return instance;
             });
 
+        global::BunnyTail.DependencyInjection.Internal.GeneratedFactoryRegistry.RegisterKeyed(
+            typeof(global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore),
+            global::System.Type.EmptyTypes,
+            static (provider, key) => new global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore());
+
         global::BunnyTail.DependencyInjection.Internal.GeneratedFactoryRegistry.RegisterEnumerable(
             typeof(global::BunnyTail.DependencyInjection.Tests.Components.IMultiLeaf),
             [typeof(global::BunnyTail.DependencyInjection.Tests.Components.MultiLeafA), typeof(global::BunnyTail.DependencyInjection.Tests.Components.MultiLeafB)],
@@ -270,6 +275,12 @@ public static class GeneratedComponents
         global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddKeyedSingleton<global::BunnyTail.DependencyInjection.Tests.Components.IKeyedLeaf, global::BunnyTail.DependencyInjection.Tests.Components.RightKeyedLeaf>(services, "right");
         global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddTransient<global::BunnyTail.DependencyInjection.Tests.Components.KeyedConsumer>(services);
         global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddKeyedTransient<global::BunnyTail.DependencyInjection.Tests.Components.IKeyedPropertyConsumer, global::BunnyTail.DependencyInjection.Tests.Components.KeyedPropertyConsumer>(services, "left");
+        global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddKeyedSingleton<global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore>(services, "first");
+        services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::BunnyTail.DependencyInjection.Tests.Components.IKeyedReader), "first", static (provider, key) => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredKeyedService<global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore>(key), global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton));
+        services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::BunnyTail.DependencyInjection.Tests.Components.IKeyedWriter), "first", static (provider, key) => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredKeyedService<global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore>(key), global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton));
+        global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddKeyedSingleton<global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore>(services, "second");
+        services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::BunnyTail.DependencyInjection.Tests.Components.IKeyedReader), "second", static (provider, key) => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredKeyedService<global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore>(key), global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton));
+        services.Add(new global::BunnyTail.DependencyInjection.Internal.ForwardingServiceDescriptor(typeof(global::BunnyTail.DependencyInjection.Tests.Components.IKeyedWriter), "second", static (provider, key) => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredKeyedService<global::BunnyTail.DependencyInjection.Tests.Components.KeyedStore>(key), global::Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton));
         return services;
     }
 

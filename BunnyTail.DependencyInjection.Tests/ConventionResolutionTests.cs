@@ -61,6 +61,32 @@ public sealed class ConventionResolutionTests
         Assert.NotNull(provider.GetService<SampleRepository>());
     }
 
+    public interface IConventionJob;
+
+    public sealed class SharedConventionJob;
+
+    public sealed class ScopedConventionJob : IConventionJob;
+
+    [Fact]
+    public void LaterAttributeChangesLifetimeOfMatchedClassAndForwardedInterface()
+    {
+        // Arrange
+        using var provider = new ServiceCollection()
+            .AddConventionJobs()
+            .BuildGeneratedServiceProvider();
+        using var first = provider.CreateScope();
+        using var second = provider.CreateScope();
+
+        // Act
+        var job = first.ServiceProvider.GetRequiredService<IConventionJob>();
+
+        // Assert
+        Assert.Same(first.ServiceProvider.GetRequiredService<ScopedConventionJob>(), job);
+        Assert.NotSame(second.ServiceProvider.GetRequiredService<IConventionJob>(), job);
+        Assert.Single(first.ServiceProvider.GetServices<ScopedConventionJob>());
+        Assert.Same(first.ServiceProvider.GetRequiredService<SharedConventionJob>(), second.ServiceProvider.GetRequiredService<SharedConventionJob>());
+    }
+
     [Fact]
     public void NonPublicRegistrationMethodIsGenerated()
     {

@@ -256,6 +256,26 @@ public sealed class DisposableTrackingTests
         Assert.Equal(1, ((ForwardConventionService)instance).DisposeCount);
     }
 
+    [Theory]
+    [InlineData("singleton", 0, 1)]
+    [InlineData("scoped", 1, 1)]
+    [InlineData("transient", 1, 1)]
+    [InlineData("untracked", 0, 0)]
+    public void KeyedForwardedToInterfaceIsDisposedWithTheImplementation(string key, int scopeDisposeCount, int providerDisposeCount)
+    {
+        var provider = CreateGeneratedProvider();
+        var scope = provider.CreateScope();
+
+        var instance = scope.ServiceProvider.GetRequiredKeyedService<IForwardKeyedProbe>(key);
+        scope.Dispose();
+
+        Assert.Equal(scopeDisposeCount, instance.DisposeCount);
+
+        provider.Dispose();
+
+        Assert.Equal(providerDisposeCount, instance.DisposeCount);
+    }
+
     //--------------------------------------------------------------------------------
     // Add overloads
     //--------------------------------------------------------------------------------
@@ -740,6 +760,22 @@ public sealed class ForwardTransientComponent : IForwardTransientProbe, IDisposa
 public interface IForwardConventionProbe;
 
 public sealed class ForwardConventionService : IForwardConventionProbe, IDisposable
+{
+    public int DisposeCount { get; private set; }
+
+    public void Dispose() => DisposeCount++;
+}
+
+public interface IForwardKeyedProbe
+{
+    int DisposeCount { get; }
+}
+
+[Singleton(Key = "singleton", WithInterfaces = true)]
+[Scoped(Key = "scoped", WithInterfaces = true)]
+[Transient(Key = "transient", WithInterfaces = true)]
+[Transient(Key = "untracked", WithInterfaces = true, Tracking = DisposableTracking.Disabled)]
+public sealed class ForwardKeyedComponent : IForwardKeyedProbe, IDisposable
 {
     public int DisposeCount { get; private set; }
 
