@@ -10,5 +10,6 @@ internal sealed record PatternModel(
     string? Assembly,
     string? AsType,
     string? AsTypeName,
+    NameScopeModel? Scope,
     bool WithInterfaces,
     LocationInfo? Location);

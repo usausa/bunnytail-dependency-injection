@@ -266,6 +266,26 @@ public sealed class DiagnosticTests
         Assert.Equal(["BTDI0008"], problems);
     }
 
+    [Fact]
+    public void Btdi0008TargetWithMissingTypeEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            [assembly: GenerateComponentFactory(typeof(Library.Component))]
+            """;
+        var missing = new GeneratorTestRunner().WithAssemblyName("Missing").Run("namespace Missing; public interface IHidden;");
+        var library = new GeneratorTestRunner().WithAssemblyName("Library").WithReference(missing.CreateReference()).Run("namespace Library; public sealed class Component(Missing.IHidden value);");
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithReference(library.CreateReference()).Run(source);
+
+        // Assert
+        Assert.Equal(["BTDI0008"], result.Problems.Select(static x => x.Id));
+        Assert.DoesNotContain("Library.Component", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("[Singleton] public sealed class Component { private Component() { } }")]
     [InlineData("[Singleton] public sealed class Component { internal Component() { } }")]
@@ -995,6 +1015,43 @@ public sealed class DiagnosticTests
         Assert.Contains(".GetValue<global::Demo.First>(scope)", generated, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("[Singleton(WithInterfaces = true)] public sealed class First(Second second) : IKnown, IMade;")]
+    [InlineData("[Singleton(WithInterfaces = true)] public sealed class First(Second second) : IMade, IKnown;")]
+    [InlineData("public sealed class FirstService(Second second) : IKnown, IMade;")]
+    [InlineData("public sealed class FirstService(Second second) : IMade, IKnown;")]
+    public void Btdi0301InterfaceMadeByAnotherGeneratorEmitsDiagnostic(string declaration)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IKnown;
+
+            {{declaration}}
+
+            [Singleton]
+            public sealed class Second(IMade made);
+
+            public sealed class PlainService;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithGeneratedSource("namespace Demo; public interface IMade;").Run(source);
+
+        // Assert
+        Assert.Equal("BTDI0301", Assert.Single(result.Problems).Id);
+    }
+
     [Fact]
     public void Btdi0302UnresolvedDependencyEmitsDiagnostic()
     {
@@ -1163,6 +1220,34 @@ public sealed class DiagnosticTests
 
         // Assert
         Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
+    }
+
+    [Fact]
+    public void Btdi0302TypeMadeByAnotherGeneratorEmitsNoDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IKnown;
+
+            public sealed class Box<T>;
+
+            [Singleton]
+            public sealed class Component(Box<Made> value, Box<IKnown> known)
+            {
+                [Inject]
+                public Box<Made?[]> Value { get; set; } = default!;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithGeneratedSource("namespace Demo; public sealed class Made;").Run(source);
+
+        // Assert
+        Assert.Contains("[Demo.Box<global::Demo.IKnown>]", Assert.Single(result.Problems).GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
     [Fact]

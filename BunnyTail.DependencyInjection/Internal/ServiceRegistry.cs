@@ -809,6 +809,11 @@ internal sealed class ServiceRegistry
 
     private static bool UsesGeneratedFactory(ServiceAccessor? accessor, GeneratedFactoryRegistry.Entry entry, ResultCache requiredCache)
     {
+        if ((requiredCache == ResultCache.None) && (accessor is { TrackDisposable: true }))
+        {
+            return false;
+        }
+
         return accessor switch
         {
             FactoryAccessor factory when factory.Cache == requiredCache => ReferenceEquals(factory.Factory, entry.Factory),

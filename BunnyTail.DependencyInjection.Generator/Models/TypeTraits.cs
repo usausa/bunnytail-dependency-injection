@@ -9,5 +9,6 @@ internal enum TypeTraits
     NullableReference = 1,
     NullableValue = 2,
     Unverified = 4,
-    ObsoleteError = 8
+    ObsoleteError = 8,
+    UnresolvedName = 16
 }

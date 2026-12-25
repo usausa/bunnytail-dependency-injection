@@ -8,6 +8,7 @@ internal sealed record CandidateModel(
     FactoryModel Factory,
     string? Assembly,
     EquatableArray<TypeNameModel> Interfaces,
+    NameScopeModel? Scope,
     bool IsReferable,
     string FilePath,
     int SpanStart);

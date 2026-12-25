@@ -64,6 +64,7 @@ public sealed class PipelineCacheTests
     [Theory]
     [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddTransient<IService, Service>(); } public sealed class Service : IService;")]
     [InlineData("public static partial class Registrations { [ComponentRegistration(Lifetime.Singleton, \"Service$\")] public static partial IServiceCollection AddServices(this IServiceCollection services); } public sealed class FooService;")]
+    [InlineData("[Transient(As = typeof(IMade), Key = 1)] [Singleton(WithInterfaces = true)] public sealed class FooService(Made value) : IMade, IOther; public static partial class Registrations { [ComponentRegistration(Lifetime.Singleton, \"Service$\", As = typeof(IMade))] public static partial IServiceCollection AddServices(this IServiceCollection services); }")]
     public void EditAboveRegistrationKeepsCodeCached(string declaration)
     {
         // Arrange

@@ -10,15 +10,15 @@ internal abstract class ServiceAccessor
     public readonly int Slot;
 #pragma warning restore SA1401
 
-    private readonly bool trackDisposable;
-
     private object? rootCached;
+
+    public bool TrackDisposable { get; }
 
     protected ServiceAccessor(ResultCache cache, int slot, bool trackDisposable)
     {
         Cache = cache;
         Slot = slot;
-        this.trackDisposable = trackDisposable;
+        TrackDisposable = trackDisposable;
     }
 
     public virtual object? GetValue(ServiceProviderScope scope)
@@ -26,7 +26,7 @@ internal abstract class ServiceAccessor
         if (Cache == ResultCache.None)
         {
             var value = Create(scope);
-            if (trackDisposable)
+            if (TrackDisposable)
             {
                 scope.CaptureDisposable(value);
             }
@@ -59,7 +59,7 @@ internal abstract class ServiceAccessor
             storage.CheckDisposed();
 
             var value = Create(storage);
-            if (trackDisposable)
+            if (TrackDisposable)
             {
                 storage.CaptureDisposableUnderLock(value);
             }
@@ -83,7 +83,7 @@ internal abstract class ServiceAccessor
             scope.CheckDisposed();
 
             var value = Create(scope);
-            if (trackDisposable)
+            if (TrackDisposable)
             {
                 scope.CaptureDisposableUnderLock(value);
             }

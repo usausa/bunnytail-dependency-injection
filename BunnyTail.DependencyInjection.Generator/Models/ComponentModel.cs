@@ -11,4 +11,5 @@ internal sealed record ComponentModel(
     bool IsKeyExpression,
     string? Tracking,
     bool WithInterfaces,
-    EquatableArray<TypeNameModel> Interfaces);
+    EquatableArray<TypeNameModel> Interfaces,
+    NameScopeModel? Scope);

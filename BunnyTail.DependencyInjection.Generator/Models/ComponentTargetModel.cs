@@ -12,6 +12,7 @@ internal sealed record ComponentTargetModel(
     string? Tracking,
     bool WithInterfaces,
     EquatableArray<TypeNameModel> Interfaces,
+    NameScopeModel? Scope,
     string FilePath,
     int SpanStart,
     LocationInfo? Location);

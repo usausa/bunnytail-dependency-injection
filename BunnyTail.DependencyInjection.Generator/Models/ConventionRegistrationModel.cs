@@ -7,4 +7,5 @@ internal sealed record ConventionRegistrationModel(
     string Lifetime,
     string? ServiceType,
     string? AsTypeName,
-    EquatableArray<TypeNameModel> Interfaces);
+    EquatableArray<TypeNameModel> Interfaces,
+    NameScopeModel? Scope);

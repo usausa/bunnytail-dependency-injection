@@ -6,6 +6,29 @@ using SourceGenerateHelper.Testing;
 
 public sealed class GeneratedCodeTests
 {
+    private const string MadeTypes = """
+        namespace Demo
+        {
+            public interface IMade;
+
+            public interface IMade<T>;
+
+            public sealed class MadeOf<T> : IMade<T>;
+
+            public sealed class Made
+            {
+                public sealed class Inner;
+            }
+        }
+
+        namespace Other
+        {
+            public interface IOther;
+
+            public sealed class OtherMade;
+        }
+        """;
+
     private static string Compact(string text) => Regex.Replace(text, @"\s+", string.Empty);
 
     [Fact]
@@ -93,6 +116,49 @@ public sealed class GeneratedCodeTests
         // Assert
         Assert.Empty(result.Problems);
         Assert.Contains("newglobal::Demo.ViewModel(){Navigator=", Compact(result.GeneratedSource("GeneratedComponents.g.cs")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "private new object Navigator => new();", true)]
+    [InlineData("", "public new object Navigator => new();", false)]
+    [InlineData("public new object Navigator => new();", "", false)]
+    public void HiddenInjectPropertyIsNotSetInInitializer(string baseProperty, string property, bool isSet)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface INavigator;
+
+            [Singleton(As = typeof(INavigator))]
+            public sealed class Navigator : INavigator;
+
+            public abstract class RootViewModel
+            {
+                [Inject]
+                public INavigator Navigator { get; set; } = default!;
+            }
+
+            public abstract class ViewModelBase : RootViewModel
+            {
+                {{baseProperty}}
+            }
+
+            [Transient]
+            public sealed class ViewModel : ViewModelBase
+            {
+                {{property}}
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(isSet, Compact(result.GeneratedSource("GeneratedComponents.g.cs")).Contains("newglobal::Demo.ViewModel(){Navigator=", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -723,6 +789,100 @@ public sealed class GeneratedCodeTests
     }
 
     [Theory]
+    [InlineData("public sealed class ViewModel { [Obsolete(\"removed\", true)] public void Setup() { } }")]
+    [InlineData("public sealed class ViewModel { [Old(\"removed\", true)] public void Setup() { } }")]
+    [InlineData("public sealed class ViewModel : Root;")]
+    [InlineData("public sealed class ViewModel : Root { public override void Setup() { } }")]
+    [InlineData("public sealed class ViewModel : Middle { public override void Setup() { } }")]
+    [InlineData("public sealed class ViewModel : PartialRoot { public override void Setup() { } }")]
+    [InlineData("public sealed class ViewModel : Library.Root { public override void Setup() { } }")]
+    public void ObsoleteErrorPostConstructHasNoGeneratedFactory(string declaration)
+    {
+        // Arrange
+        var source = $$"""
+            #pragma warning disable CS0672
+            using System;
+
+            using BunnyTail.DependencyInjection;
+
+            using Old = System.ObsoleteAttribute;
+
+            namespace Demo;
+
+            public abstract class Root
+            {
+                [Obsolete("removed", true)]
+                public virtual void Setup() { }
+            }
+
+            public abstract class Middle : Root
+            {
+                public override void Setup() { }
+            }
+
+            public abstract partial class PartialRoot
+            {
+                public virtual partial void Setup();
+            }
+
+            public abstract partial class PartialRoot
+            {
+                [Obsolete("removed", true)]
+                public virtual partial void Setup() { }
+            }
+
+            [Transient(PostConstruct = "Setup")]
+            [Transient(PostConstruct = "Setup", Key = "primary")]
+            {{declaration}}
+            """;
+        var library = new GeneratorTestRunner().WithAssemblyName("Library").Run("namespace Library; public abstract class Root { [System.Obsolete(\"removed\", true)] public virtual void Setup() { } }").CreateReference();
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithReference(library).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.DoesNotContain("new global::Demo.ViewModel(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("public virtual void Setup() { }", "public override void Setup() { }")]
+    [InlineData("[Obsolete] public virtual void Setup() { }", "[Obsolete] public override void Setup() { }")]
+    [InlineData("[Obsolete(\"old\", false)] public virtual void Setup() { }", "[Obsolete] public override void Setup() { }")]
+    [InlineData("[System.ComponentModel.Description(\"Note\")] public virtual void Setup() { }", "public override void Setup() { }")]
+    [InlineData("[Obsolete(\"removed\", true)] public virtual void Setup() { }", "public new void Setup() { }")]
+    public void PostConstructWithoutObsoleteErrorIsCalledByGeneratedFactory(string baseMethod, string method)
+    {
+        // Arrange
+        var source = $$"""
+            using System;
+
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public abstract class ViewModelBase
+            {
+                {{baseMethod}}
+            }
+
+            [Transient(PostConstruct = "Setup")]
+            public sealed class ViewModel : ViewModelBase
+            {
+                {{method}}
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("new global::Demo.ViewModel(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+        Assert.Contains(".Setup();", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("[Obsolete(\"removed\", true)] public sealed class RemovedService;")]
     [InlineData("[Obsolete(\"removed\", true)] public static class Outer { public sealed class RemovedService; }")]
     public void ObsoleteErrorClassIsNotMatchedByPattern(string declaration)
@@ -1139,8 +1299,428 @@ public sealed class GeneratedCodeTests
         Assert.DoesNotContain("Repository", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
+    // ------------------------------------------------------------
+    // Type made by another generator
+    // ------------------------------------------------------------
+
     [Fact]
-    public void InterfaceMadeByAnotherGeneratorIsForwarded()
+    public void TypesMadeByAnotherGeneratorAreInjected()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using BunnyTail.DependencyInjection.Diagnostics;
+            using Microsoft.Extensions.DependencyInjection;
+            using Other;
+
+            using Alias = Other.OtherMade;
+
+            namespace Demo;
+
+            public abstract class Component(object? value)
+            {
+                public object? Value { get; protected set; } = value;
+            }
+
+            [Transient]
+            public sealed class Simple(Made value) : Component(value);
+
+            [Transient]
+            public sealed class Nested(Made.Inner value) : Component(value);
+
+            [Transient]
+            public sealed class Optional(Made? value) : Component(value);
+
+            [Transient]
+            public sealed class Generic(IMade<int> value) : Component(value);
+
+            [Transient]
+            public sealed class Sequence(IEnumerable<Made> value) : Component(value.Single());
+
+            [Transient]
+            public sealed class Imported(OtherMade value) : Component(value);
+
+            [Transient]
+            public sealed class Aliased(Alias value) : Component(value);
+
+            [Transient]
+            public sealed class Qualified(Other.OtherMade value) : Component(value);
+
+            [Transient]
+            public sealed class Keyed([FromKeyedServices("a")] Made value) : Component(value);
+
+            [Transient]
+            public sealed class Property() : Component(null)
+            {
+                [Inject]
+                public Made Made { get => (Made)Value!; set => Value = value; }
+            }
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection());
+                    Type[] types = [.. services.Select(static x => x.ServiceType)];
+                    services.AddSingleton<Made>().AddKeyedSingleton<Made>("a").AddSingleton<Made.Inner>().AddSingleton<OtherMade>().AddSingleton<IMade<int>, MadeOf<int>>();
+                    using var provider = services.BuildGeneratedServiceProvider();
+                    return String.Join(", ", provider.CreateFactoryReport().Where(x => types.Contains(x.ServiceType)).Select(x => $"{x.ServiceType.Name}={x.Status}:{((Component)provider.GetRequiredService(x.ServiceType)).Value!.GetType().Name}"));
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource(MadeTypes).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            "Simple=Generated:Made, Nested=Generated:Inner, Optional=Generated:Made, Generic=Generated:MadeOf`1, Sequence=Generated:Made, Imported=Generated:OtherMade, Aliased=Generated:OtherMade, Qualified=Generated:OtherMade, Keyed=Generated:Made, Property=Generated:Made",
+            result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void EveryCollectedClassTakesTypeMadeByAnotherGenerator()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using BunnyTail.DependencyInjection.Diagnostics;
+            using Demo;
+            using Microsoft.Extensions.DependencyInjection;
+
+            [assembly: GenerateComponentFactory(typeof(Target), PostConstruct = "Setup")]
+
+            [Transient]
+            public sealed class Root(Made value) : Component(value);
+
+            namespace Demo
+            {
+                public abstract class Component(Made value)
+                {
+                    public Made Value { get; } = value;
+                }
+
+                public abstract class ComponentBase
+                {
+                    [Inject]
+                    public Made Value { get; set; } = default!;
+                }
+
+                [Transient]
+                public sealed class Derived : ComponentBase;
+
+                [Transient]
+                public sealed class Parent(Derived derived, IRepository<int> repository)
+                {
+                    public object?[] Values => [derived.Value, repository.Value];
+                }
+
+                [Transient(Key = "a")]
+                public sealed class Keyed([ServiceKey] string key, Made value) : Component(value)
+                {
+                    public string Key { get; } = key;
+                }
+
+                public static class Outer
+                {
+                    public static class Middle
+                    {
+                        [Transient]
+                        public sealed class Nested(Made value) : Component(value);
+                    }
+                }
+
+                public interface IRepository<T>
+                {
+                    Made Value { get; }
+                }
+
+                public sealed class Repository<T>(Made value) : Component(value), IRepository<T>;
+
+                public sealed class Added(Made value) : Component(value);
+
+                public sealed class AddedKeyed(Made value) : Component(value);
+
+                public sealed class Activated(Made value) : Component(value);
+
+                public sealed class FooService(Made value) : Component(value);
+
+                public sealed class Target(Made value) : Component(value)
+                {
+                    public bool IsReady { get; private set; }
+
+                    public void Setup() => IsReady = true;
+                }
+
+                public static partial class Entry
+                {
+                    [ComponentRegistration(Lifetime.Transient, "Service$")]
+                    public static partial IServiceCollection AddServices(this IServiceCollection services);
+
+                    public static string Run()
+                    {
+                        var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddServices();
+                        services.AddTransient<Added>();
+                        services.AddKeyedTransient<AddedKeyed>("a");
+                        services.AddTransient(typeof(Target).Assembly.GetType("Demo.Target")!);
+                        services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+                        services.AddSingleton<Made>();
+                        using var provider = services.BuildGeneratedServiceProvider();
+                        object?[] values =
+                        [
+                            provider.GetRequiredService<Root>().Value,
+                            provider.GetRequiredService<Derived>().Value,
+                            .. provider.GetRequiredService<Parent>().Values,
+                            provider.GetRequiredKeyedService<Keyed>("a").Value,
+                            provider.GetRequiredService<Outer.Middle.Nested>().Value,
+                            provider.GetRequiredService<Added>().Value,
+                            provider.GetRequiredKeyedService<AddedKeyed>("a").Value,
+                            provider.Activate<Activated>().Value,
+                            provider.GetRequiredService<FooService>().Value,
+                            provider.GetRequiredService<Target>().Value
+                        ];
+                        var made = provider.GetRequiredService<Made>();
+                        var statuses = provider.CreateFactoryReport().Where(static x => x.ImplementationType is { IsGenericType: false }).Select(static x => $"{x.ImplementationType!.Name}={x.Status}");
+                        return String.Join(", ", [.. statuses, values.All(x => ReferenceEquals(x, made)), provider.GetRequiredService<Target>().IsReady]);
+                    }
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource(MadeTypes).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            "Root=Generated, Derived=Generated, Parent=Generated, Keyed=Generated, Nested=Generated, FooService=Generated, Added=Generated, AddedKeyed=Generated, Target=Generated, Made=RuntimeFallback, Activated=Generated, True, True",
+            result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+        string[] names = ["Root", "Demo_Derived", "Demo_Keyed", "Demo_Outer-Middle-Nested", "Demo_Added", "Demo_AddedKeyed", "Demo_FooService", "Demo_Repository", "Demo_Target", "Demo_Activated"];
+        Assert.Equal(["Demo_Entry.g.cs", "GeneratedComponents.g.cs", .. names.Select(static x => $"{x}_Generated.g.cs")], result.GeneratedSources.Keys.Order(StringComparer.Ordinal).OrderBy(static x => x.EndsWith("_Generated.g.cs", StringComparison.Ordinal)).ThenBy(x => Array.IndexOf(names, x.Replace("_Generated.g.cs", string.Empty, StringComparison.Ordinal))));
+    }
+
+    [Fact]
+    public void ServicesMadeByAnotherGeneratorAreRegistered()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Other;
+
+            namespace Demo;
+
+            public interface IKnown;
+
+            public abstract class KnownBase;
+
+            [Transient(As = typeof(IMade))]
+            [Singleton(As = typeof(IOther), Key = "a")]
+            public sealed class First : IMade, IOther;
+
+            [Transient(As = typeof(IMade))]
+            public sealed class Second : IMade;
+
+            [Singleton(WithInterfaces = true)]
+            public sealed class Third : IKnown, IMade, IOther;
+
+            [Scoped(WithInterfaces = true)]
+            public sealed class Fourth : KnownBase, IMade<int>;
+
+            public sealed class FooService : IOther;
+
+            public sealed class BarModel : KnownBase, IOther;
+
+            [Transient]
+            public sealed class Consumer(IMade single, IEnumerable<IMade> all, [FromKeyedServices("a")] IOther keyed)
+            {
+                public string Names => String.Join(", ", new object[] { single, keyed }.Concat(all).Select(static x => x.GetType().Name));
+            }
+
+            public static partial class Entry
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", As = typeof(IOther))]
+                [ComponentRegistration(Lifetime.Scoped, "Model$", WithInterfaces = true)]
+                public static partial IServiceCollection AddOthers(this IServiceCollection services);
+
+                public static string Run()
+                {
+                    var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddOthers();
+                    using var provider = services.BuildGeneratedServiceProvider();
+                    using var scope = provider.CreateScope();
+                    bool[] shared =
+                    [
+                        ReferenceEquals(provider.GetRequiredService<IKnown>(), provider.GetRequiredService<Third>()),
+                        ReferenceEquals(scope.ServiceProvider.GetRequiredService<IMade<int>>(), scope.ServiceProvider.GetRequiredService<Fourth>()),
+                        ReferenceEquals(scope.ServiceProvider.GetRequiredService<IOther>(), scope.ServiceProvider.GetRequiredService<BarModel>())
+                    ];
+                    return String.Join(", ", [.. services.Select(static x => $"{x.ServiceType.Name}:{x.Lifetime}:{x.ServiceKey}"), provider.GetRequiredService<Consumer>().Names, .. shared]);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource(MadeTypes).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            "IOther:Singleton:a, IMade:Transient:, IMade:Transient:, Third:Singleton:, IKnown:Singleton:, IMade:Singleton:, IOther:Singleton:, Fourth:Scoped:, IMade`1:Scoped:, Consumer:Transient:, IOther:Singleton:, BarModel:Scoped:, IOther:Scoped:, Third, First, First, Second, Third, True, True, True",
+            result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void ClassUsingTypeMadeByAnotherGeneratorIsNotCreatedByOtherFactories()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Other;
+
+            namespace Demo;
+
+            public interface IPart;
+
+            [Transient]
+            [Transient(As = typeof(IPart))]
+            public sealed class First(OtherMade value) : IPart
+            {
+                public OtherMade Value => value;
+            }
+
+            [Transient(As = typeof(IPart))]
+            public sealed class Second : IPart;
+
+            [Transient]
+            public sealed class Parent(First first, IEnumerable<IPart> parts)
+            {
+                public string Names => String.Join(", ", parts.Prepend(first).Select(static x => x.GetType().Name));
+            }
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddSingleton<OtherMade>();
+                    using var provider = services.BuildGeneratedServiceProvider();
+                    return provider.GetRequiredService<Parent>().Names;
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource(MadeTypes).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal("First, First, Second", result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void InterfacesMadeByAnotherGeneratorInTwoDeclarationsAreForwarded()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo
+            {
+                using First;
+
+                public interface IKnown;
+
+                [Transient(WithInterfaces = true)]
+                public sealed partial class Component : IKnown, IFirst;
+            }
+
+            namespace Demo
+            {
+                using Second;
+
+                public sealed partial class Component : IKnown, ISecond;
+            }
+
+            namespace Demo
+            {
+                using Third;
+
+                public sealed partial class Component;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .WithAssemblyName("App")
+            .WithGeneratedSource("namespace First { public interface IFirst; } namespace Second { public interface ISecond; } namespace Third { public interface IFirst; }")
+            .Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(IFirst), ", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(ISecond), ", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UsingsOfDeclarationWithoutTypeMadeByAnotherGeneratorAreNotCopied()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Second
+            {
+                public interface IMade;
+
+                public interface IOther;
+            }
+
+            namespace Demo
+            {
+                using First;
+
+                [Transient(WithInterfaces = true)]
+                public sealed partial class Component : IMade;
+            }
+
+            namespace Demo
+            {
+                using Second;
+
+                public sealed partial class Component : IOther;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .WithAssemblyName("App")
+            .WithGeneratedSource("namespace First { public interface IMade; }")
+            .Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(IMade), ", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Second.IOther), ", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnfinishedBaseListDoesNotStopGeneration()
     {
         // Arrange
         const string source = """
@@ -1148,17 +1728,519 @@ public sealed class GeneratedCodeTests
 
             namespace Demo;
 
-            public interface IService;
+            public interface IKnown;
 
-            [Singleton(WithInterfaces = true)]
-            public sealed class Component : IService, IMade;
+            [Transient(WithInterfaces = true)]
+            public sealed partial class Component : IMade;
+
+            public sealed partial class Component : IKnown,
+            {
+            }
+
+            [Singleton]
+            public sealed class Other;
             """;
 
         // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithGeneratedSource("namespace Demo; public interface IMade;").Run(source);
+        var result = GeneratorTestHelper.CreateRunner()
+            .WithAssemblyName("App")
+            .WithGeneratedSource("namespace Demo; public interface IMade;")
+            .Run(source);
+
+        // Assert
+        Assert.Empty(result.GeneratorExceptions);
+        Assert.Contains("AddSingleton<global::Demo.Other>(services);", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("interface", "Component, ILeading, IKnown, FooService, ILeading, IKnown, True")]
+    [InlineData("class", "Component, IKnown, FooService, IKnown, True")]
+    public void LeadingTypeMadeByAnotherGeneratorIsForwardedOnlyWhenInterface(string kind, string expected)
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IKnown;
+
+            [Singleton(Key = "a", WithInterfaces = true)]
+            public sealed class Component : ILeading, IKnown;
+
+            public sealed class FooService : ILeading, IKnown;
+
+            public static partial class Entry
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+
+                public static string Run()
+                {
+                    var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddServices();
+                    using var provider = services.BuildGeneratedServiceProvider();
+                    var shared = services.Where(static x => x.IsKeyedService).All(x => ReferenceEquals(provider.GetRequiredKeyedService(x.ServiceType, "a"), provider.GetRequiredKeyedService<Component>("a")));
+                    return String.Join(", ", [.. services.Select(static x => x.ServiceType.Name), shared]);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource($"namespace Demo; public {kind} ILeading;").Run(source);
 
         // Assert
         Assert.Empty(result.Problems);
-        Assert.Contains("ForwardingServiceDescriptor(typeof(IMade), ", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+        Assert.Equal(expected, result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Theory]
+    [InlineData("Generated", "namespace Demo { public sealed partial class Component(Made value); }")]
+    [InlineData("Generated", "namespace Demo { using System; using Other; public sealed partial class Component(OtherMade value); } namespace Demo { using Other; using System; public sealed partial class Component { [Inject] public Made Value { get; set; } = default!; } }")]
+    [InlineData("RuntimeFallback", "namespace Demo { using System; using Other; public sealed partial class Component(OtherMade value); } namespace Demo { public sealed partial class Component { [Inject] public Made Value { get; set; } = default!; } }")]
+    [InlineData("RuntimeFallback", "namespace Demo { public sealed partial class Component : Other.ComponentBase; } namespace Other { public abstract class ComponentBase { [Inject] public OtherMade Value { get; set; } = default!; } }")]
+    [InlineData("RuntimeFallback", "namespace Demo { public sealed partial class Component : ComponentBase<Made>; public abstract class ComponentBase<T> { [Inject] public T Value { get; set; } = default!; } }")]
+    [InlineData("Generated", "namespace Demo { public sealed partial class Component : ComponentBase<int>; public abstract class ComponentBase<T> { [Inject] public Made Value { get; set; } = default!; } }")]
+    [InlineData("Generated", "namespace Demo { public sealed partial class Component : Other.ComponentBase; } namespace Other { public abstract class ComponentBase { [Inject] public Demo.Made Value { get; set; } = default!; } }")]
+    public void FactoryIsGeneratedOnlyWhenNamesCanBeWrittenInOneFile(string expected, string declaration)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            {{declaration}}
+
+            namespace Demo
+            {
+                using System.Linq;
+
+                using BunnyTail.DependencyInjection.Diagnostics;
+                using Microsoft.Extensions.DependencyInjection;
+
+                [Transient]
+                [Transient(Key = 1)]
+                public sealed partial class Component;
+
+                public static class Entry
+                {
+                    public static string Run()
+                    {
+                        var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddSingleton<Made>().AddSingleton<Other.OtherMade>();
+                        using var provider = services.BuildGeneratedServiceProvider();
+                        return $"{provider.CreateFactoryReport().First().Status}, {provider.GetRequiredService<Component>().GetType().Name}, {provider.GetRequiredKeyedService<Component>(1).GetType().Name}";
+                    }
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource(MadeTypes).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal($"{expected}, Component, Component", result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Theory]
+    [InlineData("public sealed partial class Component { private readonly IDependency dependency; }", "partial class Component { public Component(IDependency dependency) { this.dependency = dependency; } }")]
+    [InlineData("public sealed partial class Component { public IDependency Dependency { get; } }", "partial class Component { public Component(IDependency dependency) { Dependency = dependency; } }")]
+    [InlineData("public sealed partial record Component { public IDependency Dependency { get; } }", "partial record Component { public Component(IDependency dependency) { Dependency = dependency; } }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract class ComponentBase(IDependency dependency) { public IDependency Dependency => dependency; }", "partial class Component { public Component(IDependency dependency) : base(dependency) { } }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract class ComponentBase { private ComponentBase() { } protected ComponentBase(IDependency dependency) { } }", "partial class Component { public Component(IDependency dependency) : base(dependency) { } }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract partial class ComponentBase { protected readonly IDependency dependency; }", "partial class ComponentBase { protected ComponentBase(IDependency dependency) { this.dependency = dependency; } } partial class Component { public Component(IDependency dependency) : base(dependency) { } }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract class ComponentBase(string? name) { public string? Name => name; }", "partial class Component { public Component() : base(null) { } public Component(string name) : base(name) { } }")]
+    public void ClassWhoseConstructorIsAddedByAnotherGeneratorIsCreatedAtRuntime(string declaration, string added)
+    {
+        // Act
+        var result = RunWithAddedMembers(declaration, added);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal("RuntimeFallback, Component", result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Theory]
+    [InlineData("public sealed partial class Component { private readonly object value = new(); public object Value => value; }")]
+    [InlineData("public sealed partial class Component { public object Value { get; } = new(); }")]
+    [InlineData("public sealed partial class Component { public object? Value { get; set; } }")]
+    [InlineData("public sealed partial class Component { private object? value; public object Value => value ??= new object(); }")]
+    [InlineData("public sealed partial class Component { public object? Value { get; init; } }")]
+    [InlineData("public sealed partial class Component { public int Value { get { return 1; } } public int Other { get => 1; } }")]
+    [InlineData("public sealed partial class Component { public const int Value = 1; public static readonly object? Shared; public static object? Other { get; } }")]
+    [InlineData("public sealed partial class Component { public partial string Value { get; } }", "partial class Component { public partial string Value => string.Empty; }")]
+    [InlineData("public sealed partial class Component { private readonly IDependency dependency; public Component(IDependency dependency) { this.dependency = dependency; } public IDependency Dependency => dependency; }")]
+    [InlineData("public sealed partial class Component(IDependency dependency) { public IDependency Dependency { get; } = dependency; }")]
+    [InlineData("public sealed class Component { public object? Value { get; } }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract class ComponentBase(IDependency? dependency = null) { public IDependency? Dependency => dependency; }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract class ComponentBase(params object[] values) { public object[] Values => values; }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract class ComponentBase { protected ComponentBase() { } protected ComponentBase(IDependency dependency) { } }")]
+    [InlineData("public sealed partial class Component : ComponentBase; public abstract class ComponentBase { public object? Value { get; } }")]
+    [InlineData("public sealed partial class Component : ComponentBase { public override object Value => this; } public abstract partial class ComponentBase { public abstract object Value { get; } }")]
+    [InlineData("public sealed partial class Component : IAdded;", "public interface IAdded;")]
+    public void ClassWithUsableConstructorIsCreatedByGeneratedFactory(string declaration, string added = "")
+    {
+        // Act
+        var result = RunWithAddedMembers(declaration, added);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal("Generated, Component", result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    private static GeneratorTestResult RunWithAddedMembers(string declaration, string added)
+    {
+        var source = $$"""
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using BunnyTail.DependencyInjection.Diagnostics;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IDependency;
+
+            [Singleton(As = typeof(IDependency))]
+            public sealed class Dependency : IDependency;
+
+            {{declaration}}
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    using var provider = App.GeneratedComponents.AddGeneratedComponents(new ServiceCollection()).AddTransient<Component>().BuildGeneratedServiceProvider();
+                    return $"{provider.CreateFactoryReport().Single(static x => x.ServiceType == typeof(Component)).Status}, {provider.GetRequiredService<Component>().GetType().Name}";
+                }
+            }
+            """;
+        return GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource($"namespace Demo; {added}").Run(source);
+    }
+
+    [Theory]
+    [InlineData("static", "static", "Generated, Component:Transient, IMade:Transient, Other:Transient, Made:Singleton")]
+    [InlineData("static", "static partial", "RuntimeFallback, Component:Transient, Other:Transient, Made:Singleton")]
+    [InlineData("static partial", "static", "RuntimeFallback, Component:Transient, Other:Transient, Made:Singleton")]
+    public void TypeMadeByAnotherGeneratorIsUsedInNestedClass(string outermostModifiers, string outerModifiers, string expected)
+    {
+        // Arrange
+        var source = $$"""
+            using System;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using BunnyTail.DependencyInjection.Diagnostics;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public {{outermostModifiers}} class Outermost
+            {
+                public {{outerModifiers}} class Outer
+                {
+                    [Transient(WithInterfaces = true)]
+                    public sealed class Component(Made value) : IMade
+                    {
+                        public Made Value { get; } = value;
+                    }
+                }
+            }
+
+            [Transient]
+            public sealed class Other;
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddSingleton<Made>();
+                    using var provider = services.BuildGeneratedServiceProvider();
+                    return String.Join(", ", [provider.CreateFactoryReport().First().Status, .. services.Select(static x => $"{x.ServiceType.Name}:{x.Lifetime}")]);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource("namespace Demo; public interface IMade; public sealed class Made;").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void TypesOfSameNameMadeInTwoNamespacesAreNotMixed()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using BunnyTail.DependencyInjection.Diagnostics;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace First
+            {
+                [Transient(As = typeof(IMade))]
+                public sealed class Implementation : IMade;
+
+                [Transient]
+                public sealed class Consumer(IMade value)
+                {
+                    public IMade Value { get; } = value;
+                }
+            }
+
+            namespace Second
+            {
+                public sealed class Implementation : IMade;
+
+                [Transient]
+                public sealed class Consumer(IMade value)
+                {
+                    public IMade Value { get; } = value;
+                }
+            }
+
+            namespace Demo
+            {
+                public static class Entry
+                {
+                    public static string Run()
+                    {
+                        var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddTransient<Second.IMade, Second.Implementation>();
+                        using var provider = services.BuildGeneratedServiceProvider();
+                        return String.Join(", ", [
+                            .. provider.CreateFactoryReport().Select(static x => $"{x.ImplementationType}={x.Status}"),
+                            provider.GetRequiredService<First.Consumer>().Value,
+                            provider.GetRequiredService<Second.Consumer>().Value]);
+                    }
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .WithAssemblyName("App")
+            .WithGeneratedSource("namespace First { public interface IMade; } namespace Second { public interface IMade; }")
+            .Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            "First.Implementation=Generated, First.Consumer=Generated, Second.Consumer=RuntimeFallback, Second.Implementation=RuntimeFallback, First.Implementation, Second.Implementation",
+            result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void ClassWithTypeArgumentMadeByAnotherGeneratorIsCreatedAtRuntime()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using BunnyTail.DependencyInjection.Diagnostics;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>;
+
+            public interface ISource<T>;
+
+            public sealed class Source<T> : ISource<T>;
+
+            public sealed class Consumer(ISource<List<Made>> source, ISource<Demo.Made[]> qualified, ISource<string> known)
+            {
+                public object[] Values => [source, qualified, known];
+            }
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    var services = new ServiceCollection().AddTransient<IRepository<Made>, Repository<Made>>().AddTransient(typeof(ISource<>), typeof(Source<>)).AddTransient<Consumer>();
+                    using var provider = services.BuildGeneratedServiceProvider();
+                    return String.Join(", ", [.. provider.CreateFactoryReport().Select(static x => x.Status), provider.GetRequiredService<IRepository<Made>>().GetType().Name, .. provider.GetRequiredService<Consumer>().Values.Select(static x => x.GetType().GenericTypeArguments[0].Name)]);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource(MadeTypes).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.DoesNotContain("new global::Demo.Source<global::Demo.Made[]>", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.Equal("RuntimeFallback, NotApplicable, Generated, Repository`1, List`1, Made[], String", result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Theory]
+    [InlineData("extern alias lib;", "")]
+    [InlineData("", "extern alias lib;")]
+    public void FileWithExternAliasIsNotCopied(string fileAlias, string namespaceAlias)
+    {
+        // Arrange
+        var source = $$"""
+            {{fileAlias}}
+
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            {{namespaceAlias}}
+
+            using lib::Library;
+
+            public interface IKnown;
+
+            [Transient]
+            public sealed class Consumer(Made value, Known known)
+            {
+                public object[] Values => [value, known];
+            }
+
+            [Transient(As = typeof(IMade))]
+            public sealed class First : IMade;
+
+            [Transient(WithInterfaces = true)]
+            public sealed class Second : IKnown, IMade;
+            """;
+        var library = new GeneratorTestRunner().WithAssemblyName("Library").Run("namespace Library; public sealed class Known;");
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .WithAssemblyName("Demo")
+            .WithReference(library.CreateReference().WithAliases(["lib"]))
+            .WithGeneratedSource(MadeTypes)
+            .Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(["GeneratedComponents.g.cs"], result.GeneratedSources.Keys);
+        Assert.DoesNotContain("new global::Demo.Consumer(", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.Contains(".AddTransient<IMade, global::Demo.First>(services);", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(IMade), ", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SequenceOfServiceWithTypeArgumentMadeByAnotherGeneratorIsResolved()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IHandler<T>;
+
+            public sealed class FirstHandler : IHandler<Made>;
+
+            public sealed class SecondHandler : IHandler<Made>;
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    using var provider = new ServiceCollection().AddTransient<IHandler<Made>, FirstHandler>().AddTransient<IHandler<Made>, SecondHandler>().BuildGeneratedServiceProvider();
+                    return String.Join(", ", provider.GetServices<IHandler<Made>>().Select(static x => x.GetType().Name));
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").WithGeneratedSource(MadeTypes).Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal("FirstHandler, SecondHandler", result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void ClassMadeDisposableByAnotherGeneratorIsDisposed()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using BunnyTail.DependencyInjection.Diagnostics;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            [Transient]
+            public sealed partial class Leaf
+            {
+                public static int Count { get; private set; }
+            }
+
+            [Transient(As = typeof(IService))]
+            public sealed partial class First : IService
+            {
+                public static int Count { get; private set; }
+            }
+
+            [Transient(As = typeof(IService))]
+            public sealed class Second : IService;
+
+            [Transient]
+            public sealed class Parent(Leaf leaf)
+            {
+                public Leaf Leaf { get; } = leaf;
+            }
+
+            [Transient]
+            public sealed class Plain;
+
+            [Transient]
+            public sealed class PlainParent(Plain plain)
+            {
+                public Plain Plain { get; } = plain;
+            }
+
+            public static class Entry
+            {
+                public static string Run()
+                {
+                    using var provider = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).BuildGeneratedServiceProvider();
+                    using (var scope = provider.CreateScope())
+                    {
+                        scope.ServiceProvider.GetRequiredService<Parent>();
+                        scope.ServiceProvider.GetServices<IService>().Count();
+                    }
+
+                    return String.Join(", ", [.. provider.CreateFactoryReport().Select(static x => $"{x.ImplementationType!.Name}={x.Status}"), Leaf.Count, First.Count]);
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner()
+            .WithAssemblyName("App")
+            .WithGeneratedSource("namespace Demo; partial class Leaf : System.IDisposable { public void Dispose() => Count++; } partial class First : System.IDisposable { public void Dispose() => Count++; }")
+            .Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(
+            "Leaf=Generated, Second=Generated, Parent=RuntimeFallback, Plain=Generated, PlainParent=Generated, 1, 1",
+            result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
     }
 }

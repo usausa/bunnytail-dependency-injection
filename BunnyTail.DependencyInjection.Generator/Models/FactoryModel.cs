@@ -16,7 +16,8 @@ internal sealed record FactoryModel(
     bool ConflictingPostConstruct,
     EquatableArray<ParameterModel> Parameters,
     EquatableArray<PropertyModel> InjectProperties,
-    EquatableArray<string> InvalidInjectProperties)
+    EquatableArray<string> InvalidInjectProperties,
+    NameScopeModel? Scope)
 {
     public bool HasInitializer => (PostConstruct is not null) || InitializableInterface;
 }
