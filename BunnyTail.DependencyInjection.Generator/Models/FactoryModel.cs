@@ -17,7 +17,10 @@ internal sealed record FactoryModel(
     EquatableArray<ParameterModel> Parameters,
     EquatableArray<PropertyModel> InjectProperties,
     EquatableArray<string> InvalidInjectProperties,
+    EquatableArray<ReflectedMemberModel> ReflectedMembers,
     NameScopeModel? Scope)
 {
     public bool HasInitializer => (PostConstruct is not null) || InitializableInterface;
+
+    public bool HasReflectedMember => (InjectProperties.Count > 0) || (ReflectedMembers.Count > 0) || ((PostConstruct is not null) && !InvalidPostConstruct);
 }

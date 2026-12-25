@@ -2293,6 +2293,362 @@ public sealed class GeneratorOutputTests
     }
 
     //--------------------------------------------------------------------------------
+    // Trimming
+    //--------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("", "[Transient]", "")]
+    [InlineData("", "[Transient(Key = 1)]", "")]
+    [InlineData("", "", "public static void Configure(IServiceCollection services) => services.AddTransient<IComponent, Component>();")]
+    [InlineData("", "", "public static void Configure(IServiceCollection services) => services.TryAddKeyedTransient(typeof(Component), 1);")]
+    [InlineData("", "", "public static void Configure(IServiceCollection services) => services.TryAddEnumerable(ServiceDescriptor.Transient<IComponent, Component>());")]
+    [InlineData("", "", "public static object Create(ITypeActivator activator) => activator.Activate<Component>();")]
+    [InlineData("", "", "[ComponentRegistration(Lifetime.Transient, \"Component$\")] public static partial IServiceCollection AddComponents(this IServiceCollection services);")]
+    [InlineData("[assembly: GenerateComponentFactory(typeof(Demo.Component))]", "", "")]
+    public void InjectPropertyIsPreserved(string target, string attribute, string member)
+    {
+        // Arrange
+        var source = CreateInjectSource(target, attribute, string.Empty, member);
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("GeneratedFactoryRegistry.Register", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+        Assert.Equal(["Leaf, Demo.Component, Demo"], GetPreservedMembers(result));
+    }
+
+    [Theory]
+    [InlineData("[Transient]", "")]
+    [InlineData("[Transient(Key = 1)]", "")]
+    [InlineData("", "public static void Configure(IServiceCollection services) => services.AddTransient<IComponent, Component>();")]
+    [InlineData("", "public static void Configure(IServiceCollection services) => services.TryAddKeyedTransient(typeof(Component), 1);")]
+    [InlineData("", "public static void Configure(IServiceCollection services) => services.TryAddEnumerable(ServiceDescriptor.Transient<IComponent, Component>());")]
+    [InlineData("", "public static object Create(ITypeActivator activator) => activator.Activate<Component>();")]
+    [InlineData("", "[ComponentRegistration(Lifetime.Transient, \"Component$\")] public static partial IServiceCollection AddComponents(this IServiceCollection services);")]
+    public void InjectPropertyIsPreservedWithoutGeneratedFactory(string attribute, string member)
+    {
+        // Arrange
+        var source = CreateInjectSource(string.Empty, attribute, "(int count = 0)", member);
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.DoesNotContain("GeneratedFactoryRegistry.Register", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+        Assert.Equal(["Leaf, Demo.Component, Demo"], GetPreservedMembers(result));
+    }
+
+    private static string CreateInjectSource(string target, string attribute, string parameters, string member) =>
+        $$"""
+        using BunnyTail.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection.Extensions;
+
+        {{target}}
+
+        namespace Demo;
+
+        public interface IComponent;
+
+        {{attribute}}
+        public sealed class Component{{parameters}} : IComponent
+        {
+            [Inject]
+            public IServiceScopeFactory Leaf { get; set; } = default!;
+        }
+
+        public static partial class Setup
+        {
+            {{member}}
+        }
+        """;
+
+    private static string[] GetPreservedMembers(GeneratorTestResult result) =>
+        [.. Regex.Matches(result.GeneratedSource("GeneratedComponents.g.cs"), """DynamicDependency\("(.+)"\)""").Select(static x => x.Groups[1].Value.Replace("\"", string.Empty, StringComparison.Ordinal))];
+
+    [Theory]
+    [InlineData("[Singleton] public sealed class Component : Base; public class Base { [Inject] public Leaf Leaf { get; set; } = default!; }", "Leaf, Demo.Base, Demo")]
+    [InlineData("[Singleton] public sealed class Component : Middle { public override Leaf Leaf => base.Leaf; } public class Middle : Base { [Inject] public override Leaf Leaf => base.Leaf; } public class Base { public virtual Leaf Leaf { get; set; } = default!; }", "Leaf, Demo.Component, Demo", "Leaf, Demo.Middle, Demo", "Leaf, Demo.Base, Demo")]
+    [InlineData("[Singleton] public sealed class Component : Base<Leaf>; public class Base<T> { [Inject] public T Leaf { get; set; } = default!; }", "Leaf, Demo.Base`1, Demo")]
+    [InlineData("[Singleton] public sealed class First : Base; [Singleton] public sealed class Second : Base; public class Base { [Inject] public Leaf Leaf { get; set; } = default!; }", "Leaf, Demo.Base, Demo")]
+    [InlineData("[Singleton(PostConstruct = \"Setup\")] public sealed class Component { [Inject] public Leaf Leaf { get; set; } = default!; public void Setup() { } }", "Leaf, Demo.Component, Demo", "Setup(), Demo.Component, Demo")]
+    [InlineData("[Scoped(PostConstruct = \"Setup\")] public sealed class Component : Base; public class Base { public void Setup() { } }", "Setup(), Demo.Base, Demo")]
+    [InlineData("[Singleton(PostConstruct = \"Setup\")] public sealed class Component : Base { public void Setup() { } } public class Base { [Inject] public Leaf Leaf { get; set; } = default!; }", "Leaf, Demo.Base, Demo", "Setup(), Demo.Component, Demo")]
+    [InlineData("[Singleton(PostConstruct = \"Setup\")] public sealed class Component : Base { [Inject] public Leaf First { get; set; } = default!; } public class Base { [Inject] public Leaf Second { get; set; } = default!; public void Setup() { } }", "Second, Demo.Base, Demo", "Setup(), Demo.Base, Demo", "First, Demo.Component, Demo")]
+    [InlineData("[Singleton] public sealed class Component : Base { private new Leaf Leaf { get; set; } = default!; } public class Base { [Inject] public Leaf Leaf { get; set; } = default!; }", "Leaf, Demo.Base, Demo")]
+    [InlineData("[Singleton] public sealed class Component : Base { public new void Leaf() { } } public class Base { [Inject] public Leaf Leaf { get; set; } = default!; }")]
+    [InlineData("[Singleton, Marker(PostConstruct = \"Setup\")] public sealed class Component { public void Setup() { } } public sealed class MarkerAttribute : System.Attribute { public string? PostConstruct { get; set; } }")]
+    [InlineData("[Singleton] public sealed partial class Component { public readonly int Size; [Inject] public Leaf Leaf { get; set; } = default!; }", "Leaf, Demo.Component, Demo")]
+    [InlineData("public sealed class Component { [Inject] public Leaf Leaf { get; } = default!; } public static class Factory { public static object Create(ITypeActivator activator) => activator.Activate<Component>(); }", "Leaf, Demo.Component, Demo")]
+    [InlineData("[Singleton(PostConstruct = \"Setup\")] public sealed class Component<T>(int count = 0) { public int Count => count; public void Setup() { } } public static class Factory { public static object Create(ITypeActivator activator) => activator.Activate<Component<int>>(); }", "Setup(), Demo.Component`1, Demo")]
+    [InlineData("[Singleton] public sealed class Component { [Inject] public static Leaf First { get; set; } = default!; [Inject] internal Leaf Second { get; set; } = default!; [Inject] public Leaf this[int index] { get => default!; set { } } public Leaf Third { get; set; } = default!; }")]
+    public void PreservedMemberIsNamedByDeclaration(string declaration, params string[] expected)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            [Singleton]
+            public sealed class Leaf;
+
+            {{declaration}}
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, GetPreservedMembers(result));
+    }
+
+    [Theory]
+    [InlineData("sealed class Component", "Leaf, Demo.Component, Demo", "Setup(), Demo.Component, Demo")]
+    [InlineData("sealed class Component : Base; public class Base", "Leaf, Demo.Base, Demo", "Setup(), Demo.Base, Demo")]
+    public void PostConstructOfGenerateComponentFactoryIsPreserved(string declaration, params string[] expected)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            [assembly: GenerateComponentFactory(typeof(Demo.Component), PostConstruct = "Setup")]
+
+            namespace Demo;
+
+            public {{declaration}}
+            {
+                [Inject]
+                public IServiceScopeFactory Leaf { get; set; } = default!;
+
+                public void Setup()
+                {
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, GetPreservedMembers(result));
+    }
+
+    [Fact]
+    public void PreservedMemberUsesAssemblyNameWithoutConversion()
+    {
+        // Arrange
+        var source = CreateInjectSource(string.Empty, "[Transient]", string.Empty, string.Empty);
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("My-App.1st").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("namespace My_App._1st;", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+        Assert.Equal(["Leaf, Demo.Component, My-App.1st"], GetPreservedMembers(result));
+    }
+
+    [Fact]
+    public void MembersOfClassUsingTypeMadeByAnotherGeneratorArePreserved()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Other;
+
+            [assembly: GenerateComponentFactory(typeof(Demo.Component), PostConstruct = "Setup")]
+
+            namespace Demo;
+
+            public sealed class Component(Made value)
+            {
+                public Made Value => value;
+
+                [Inject]
+                public IServiceScopeFactory Leaf { get; set; } = default!;
+
+                public void Setup()
+                {
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithGeneratedSource("namespace Other; public sealed class Made;").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("GeneratedFactoryRegistry.Register(", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
+        Assert.Equal(["Leaf, Demo.Component, Demo", "Setup(), Demo.Component, Demo"], GetPreservedMembers(result));
+    }
+
+    [Fact]
+    public void MemberDeclaredInAnotherAssemblyIsPreserved()
+    {
+        // Arrange
+        const string library = "namespace Library; public class Base { public virtual object Leaf { get; set; } = default!; public void Setup() { } }";
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            [Singleton(PostConstruct = "Setup")]
+            public sealed class Component : Library.Base
+            {
+                [Inject]
+                public override object Leaf => base.Leaf;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithLibrary(library, source);
+
+        // Assert
+        Assert.Equal(["Leaf, Demo.Component, Demo", "Leaf, Library.Base, Library", "Setup(), Library.Base, Library"], GetPreservedMembers(result));
+    }
+
+    [Fact]
+    public void MemberOfImplementationInAnotherAssemblyIsPreserved()
+    {
+        // Arrange
+        const string library = "using BunnyTail.DependencyInjection; namespace Library; public class Component { [Inject] public object Leaf { get; set; } = default!; public void Setup() { } }";
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            [assembly: GenerateComponentFactory(typeof(Library.Component), PostConstruct = "Setup")]
+
+            namespace Demo;
+
+            public static class Factory
+            {
+                public static object Create(ITypeActivator activator) => activator.Activate<Library.Component>();
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithLibrary(library, source);
+
+        // Assert
+        Assert.Equal(["Leaf, Library.Component, Library", "Setup(), Library.Component, Library"], GetPreservedMembers(result));
+    }
+
+    [Theory]
+    [InlineData("services.AddTransient(typeof(IRepository<>), typeof(Repository<>));")]
+    [InlineData("services.AddKeyedTransient(typeof(IRepository<>), 1, typeof(Repository<>));")]
+    [InlineData("services.AddTransient<IRepository<T>, Repository<T>>();")]
+    [InlineData("services.AddTransient<IRepository<T[]>, Repository<T[]>>();")]
+    [InlineData("services.AddTransient(typeof(IRepository<>), typeof(Repository<>)); _ = typeof(IRepository<string>); services.AddTransient<Repository<object>>();")]
+    public void MembersOfOpenGenericImplementationArePreserved(string registration)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IRepository<T>;
+
+            [Transient(PostConstruct = "Setup")]
+            public sealed class Repository<T> : IRepository<T>
+            {
+                [Inject]
+                public IServiceScopeFactory Leaf { get; set; } = default!;
+
+                public void Setup()
+                {
+                }
+            }
+
+            public static class Registrations
+            {
+                public static void Configure<T>(IServiceCollection services)
+                {
+                    {{registration}}
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().VerifyCompiles().Run(source);
+
+        // Assert
+        Assert.Equal(["Leaf, Demo.Repository`1, BunnyTail.DependencyInjection.Tests", "Setup(), Demo.Repository`1, BunnyTail.DependencyInjection.Tests"], GetPreservedMembers(result));
+    }
+
+    [Theory]
+    [InlineData("sealed class Repository<T> : Base, IRepository<T>; public class Base { [Inject] public object Leaf { get; set; } = default!; }", "Leaf, Demo.Base, Demo")]
+    [InlineData("sealed class Repository<T> : Base, IRepository<T> { public override object Leaf => base.Leaf; } public class Base { [Inject] public virtual object Leaf { get; set; } = default!; }", "Leaf, Demo.Repository`1, Demo", "Leaf, Demo.Base, Demo")]
+    [InlineData("sealed class Repository<T> : Library.Base<T>, IRepository<T>;", "Leaf, Library.Base`1, Library")]
+    [InlineData("sealed record Repository<T>([property: Inject] object Leaf) : IRepository<T>;", "Leaf, Demo.Repository`1, Demo")]
+    [InlineData("sealed partial class Repository<T> : IRepository<T>; public sealed partial class Repository<T> { [Inject] public object Leaf { get; set; } = default!; }", "Leaf, Demo.Repository`1, Demo")]
+    [InlineData("sealed class Repository<T> : IRepository<T> { [BunnyTail.DependencyInjection.InjectAttribute] public object Leaf { get; set; } = default!; }", "Leaf, Demo.Repository`1, Demo")]
+    [InlineData("sealed partial class Repository<T> : IRepository<T> { public void Setup() { } } [Transient(PostConstruct = \"Setup\")] public sealed partial class Repository<T>;", "Setup(), Demo.Repository`1, Demo")]
+    [InlineData("sealed class Repository<T> : IRepository<T> { [Inject] public static object Leaf { get; set; } = default!; }")]
+    public void MemberOfOpenGenericImplementationIsNamedByDeclaration(string declaration, params string[] expected)
+    {
+        // Arrange
+        const string library = "using BunnyTail.DependencyInjection; namespace Library; public class Base<T> { [Inject] public T Leaf { get; set; } = default!; }";
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IRepository<T>;
+
+            public {{declaration}}
+
+            public static class Registrations
+            {
+                public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithLibrary(library, source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(expected, GetPreservedMembers(result));
+    }
+
+    [Fact]
+    public void OpenGenericImplementationWithoutReflectedMemberGeneratesNothing()
+    {
+        // Arrange
+        const string source = """
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>;
+
+            public static class Registrations
+            {
+                public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Empty(result.AllGeneratedText);
+    }
+
+    //--------------------------------------------------------------------------------
     // Order
     //--------------------------------------------------------------------------------
 

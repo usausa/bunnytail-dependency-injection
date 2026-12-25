@@ -7,6 +7,7 @@ using BunnyTail.DependencyInjection.Diagnostics;
 using BunnyTail.DependencyInjection.Internal;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var failures = 0;
 
@@ -164,6 +165,36 @@ using (var provider = runtimeServices.BuildGeneratedServiceProvider())
     Assert(ReferenceEquals(runtime.Prop, provider.GetRequiredService<AotPropDependency>()), "runtime path inject property");
     Assert(ReferenceEquals(provider.GetRequiredService<AotRuntimeOverriddenProperty>().Prop, runtime.Prop), "runtime path inject property with inherited setter");
     Assert(runtime.Initialized, "runtime path post construct");
+}
+
+var preservedServices = new ServiceCollection()
+    .AddGeneratedComponents()
+    .AddTransient(typeof(IAotPreserved<>), typeof(AotOpenPreserved<>))
+    .AddTransient<Example.Library.LibraryCounter>()
+    .Replace(ServiceDescriptor.Singleton<AotReplaceable, AotReplaceable>());
+using (var provider = preservedServices.BuildGeneratedServiceProvider())
+{
+    var prop = provider.GetRequiredService<AotPropDependency>();
+
+    var replaced = provider.GetRequiredService<AotReplacedPreserved>();
+    Assert(ReferenceEquals(replaced.Dependency, provider.GetRequiredService<AotReplaceable>()), "replaced dependency constructor injection");
+    Assert(ReferenceEquals(replaced.Prop, prop), "replaced dependency inject property");
+    Assert(replaced.Initialized, "replaced dependency post construct");
+
+    Assert(provider.GetRequiredService<Example.Library.LibraryWorker>().Initialized, "replaced library dependency post construct");
+
+    var optional = provider.GetRequiredService<AotOptionalPreserved>();
+    Assert(ReferenceEquals(optional.Prop, prop), "default value parameter inject property");
+    Assert(optional.Initialized, "default value parameter post construct");
+
+    var open = provider.GetRequiredService<IAotPreserved<AotSingleton>>();
+    Assert(ReferenceEquals(open.Value, provider.GetRequiredService<AotSingleton>()), "open generic constructor injection");
+    Assert(ReferenceEquals(open.Prop, prop), "open generic inject property");
+    Assert(open.Initialized, "open generic post construct");
+
+    var hidden = provider.GetRequiredService<AotHiddenKeyConsumer>();
+    Assert(hidden.Constructed is AotHiddenKeyed, "hidden key constructor injection");
+    Assert(ReferenceEquals(hidden.Injected, hidden.Constructed), "hidden key inject property");
 }
 
 Console.WriteLine(failures == 0 ? "ALL OK" : $"FAILED: {failures}");
@@ -335,5 +366,70 @@ namespace BunnyTail.DependencyInjection.AotTests
     {
         [Inject]
         public override AotPropDependency Prop => base.Prop;
+    }
+
+    [Transient]
+    public sealed class AotReplaceable;
+
+    public abstract class AotPreservedBase : AotPropertyBase
+    {
+        public bool Initialized { get; private set; }
+
+        [Inject]
+        public override AotPropDependency Prop => base.Prop;
+
+        public void Setup() => Initialized = true;
+    }
+
+    [Transient(PostConstruct = nameof(Setup))]
+    public sealed class AotReplacedPreserved(AotReplaceable dependency) : AotPreservedBase
+    {
+        public AotReplaceable Dependency { get; } = dependency;
+    }
+
+    [Transient(PostConstruct = nameof(Setup))]
+    public sealed class AotOptionalPreserved(AotSingleton? singleton = null) : AotPreservedBase
+    {
+        public AotSingleton? Singleton { get; } = singleton;
+    }
+
+    public interface IAotPreserved<out T>
+    {
+        T Value { get; }
+
+        AotPropDependency Prop { get; }
+
+        bool Initialized { get; }
+    }
+
+    [Transient(PostConstruct = nameof(Setup))]
+    public sealed class AotOpenPreserved<T>(T value) : IAotPreserved<T>
+    {
+        public T Value { get; } = value;
+
+        [Inject]
+        public AotPropDependency Prop { get; set; } = default!;
+
+        public bool Initialized { get; private set; }
+
+        public void Setup() => Initialized = true;
+    }
+
+    file enum AotHiddenKey
+    {
+        None,
+        Primary
+    }
+
+    [Singleton(As = typeof(IAotKeyed), Key = AotHiddenKey.Primary)]
+    public sealed class AotHiddenKeyed : IAotKeyed;
+
+    [Transient]
+    public sealed class AotHiddenKeyConsumer([FromKeyedServices(AotHiddenKey.Primary)] IAotKeyed constructed)
+    {
+        public IAotKeyed Constructed { get; } = constructed;
+
+        [Inject(Key = AotHiddenKey.Primary)]
+        public IAotKeyed Injected { get; set; } = default!;
     }
 }

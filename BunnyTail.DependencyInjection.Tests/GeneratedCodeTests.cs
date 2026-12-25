@@ -1,5 +1,7 @@
 namespace BunnyTail.DependencyInjection.Tests;
 
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Text.RegularExpressions;
 
 using SourceGenerateHelper.Testing;
@@ -327,19 +329,28 @@ public sealed class GeneratedCodeTests
         Assert.DoesNotContain("Navigator=", generated, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TypeWithRequiredMemberOtherThanInjectHasNoGeneratedFactory()
+    [Theory]
+    [InlineData("public required string Name { get; set; }", "")]
+    [InlineData("public required string Name;", "")]
+    [InlineData("", "public required string Name { get; set; }")]
+    [InlineData("[Inject] public required ITypeActivator Activator { get; set; } public required string Name { get; set; }", "")]
+    public void TypeWithRequiredMemberOtherThanInjectHasNoGeneratedFactory(string member, string baseMember)
     {
         // Arrange
-        const string source = """
+        var source = $$"""
             using BunnyTail.DependencyInjection;
 
             namespace Demo;
 
-            [Transient]
-            public sealed class Holder
+            public abstract class Base
             {
-                public required string Name { get; set; }
+                {{baseMember}}
+            }
+
+            [Transient]
+            public sealed class Holder : Base
+            {
+                {{member}}
             }
             """;
 
@@ -1304,6 +1315,79 @@ public sealed class GeneratedCodeTests
     // ------------------------------------------------------------
 
     [Fact]
+    public void PreservedMemberNamesMatchMetadata()
+    {
+        // Arrange
+        const string source = """
+            #pragma warning disable BTDI0402
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            [Singleton(PostConstruct = "Setup")]
+            public sealed class Leaf
+            {
+                public void Setup()
+                {
+                }
+            }
+
+            namespace Demo.@struct
+            {
+                [Singleton]
+                public sealed class @class
+                {
+                    [Inject]
+                    public Leaf @event { get; set; } = default!;
+                }
+
+                file sealed class Local
+                {
+                    [Inject]
+                    public Leaf Leaf { get; set; } = default!;
+                }
+
+                public static class Outer<T>
+                {
+                    private sealed class Closed
+                    {
+                        [Inject]
+                        public Leaf Leaf { get; set; } = default!;
+                    }
+
+                    private sealed class Repository<TItem>
+                    {
+                        [Inject]
+                        public Leaf Leaf { get; set; } = default!;
+                    }
+
+                    public static void Configure(IServiceCollection services) => services.AddTransient<Repository<T>>();
+
+                    public static void ConfigureClosed(IServiceCollection services) => services.AddTransient<Outer<int>.Closed>();
+                }
+
+                public static class Registrations
+                {
+                    public static void Configure(IServiceCollection services) => services.AddTransient<Local>();
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        var assembly = result.LoadAssembly();
+        var types = assembly.GetTypes().ToDictionary(static x => x.FullName!.Replace('+', '.'));
+        var members = assembly.GetType("Demo.GeneratedComponents")!
+            .GetMethod("InitializeGeneratedFactories", BindingFlags.NonPublic | BindingFlags.Static)!
+            .GetCustomAttributes<DynamicDependencyAttribute>()
+            .Select(x => Assert.Single(types[x.TypeName!].GetMember(x.MemberSignature!.TrimEnd('(', ')'))))
+            .Select(static x => $"{x.DeclaringType!.Name.Split("__")[^1]}.{x.Name}");
+
+        Assert.Equal(["Leaf.Setup", "class.event", "Repository`1.Leaf", "Closed.Leaf", "Local.Leaf"], members);
+    }
+
+    [Fact]
     public void TypesMadeByAnotherGeneratorAreInjected()
     {
         // Arrange
@@ -1675,6 +1759,7 @@ public sealed class GeneratedCodeTests
         Assert.Empty(result.Problems);
         Assert.Contains("ForwardingServiceDescriptor(typeof(IFirst), ", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
         Assert.Contains("ForwardingServiceDescriptor(typeof(ISecond), ", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
+        Assert.DoesNotContain(".IsInterface", result.GeneratedSource("Demo_Component_Generated.g.cs"), StringComparison.Ordinal);
     }
 
     [Fact]

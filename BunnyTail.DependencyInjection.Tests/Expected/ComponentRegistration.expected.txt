@@ -10,6 +10,12 @@ using System.Runtime.CompilerServices;
 
 public static class GeneratedComponents
 {
+    [global::System.Diagnostics.CodeAnalysis.DynamicDependency("Prop", "BunnyTail.DependencyInjection.Tests.Components.TransientComponent", "BunnyTail.DependencyInjection.Tests")]
+    [global::System.Diagnostics.CodeAnalysis.DynamicDependency("Setup()", "BunnyTail.DependencyInjection.Tests.Components.PostConstructComponent", "BunnyTail.DependencyInjection.Tests")]
+    [global::System.Diagnostics.CodeAnalysis.DynamicDependency("Prop", "BunnyTail.DependencyInjection.Tests.Components.OrderedInitComponent", "BunnyTail.DependencyInjection.Tests")]
+    [global::System.Diagnostics.CodeAnalysis.DynamicDependency("Setup()", "BunnyTail.DependencyInjection.Tests.Components.ReflectionInitComponent", "BunnyTail.DependencyInjection.Tests")]
+    [global::System.Diagnostics.CodeAnalysis.DynamicDependency("Right", "BunnyTail.DependencyInjection.Tests.Components.KeyedConsumer", "BunnyTail.DependencyInjection.Tests")]
+    [global::System.Diagnostics.CodeAnalysis.DynamicDependency("Leaf", "BunnyTail.DependencyInjection.Tests.Components.KeyedPropertyConsumer", "BunnyTail.DependencyInjection.Tests")]
     [ModuleInitializer]
     internal static void InitializeGeneratedFactories()
     {

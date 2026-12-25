@@ -117,7 +117,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         // This assembly name
         var assemblyNameProvider = context.CompilationProvider
-            .Select(static (compilation, _) => ToNamespace(compilation.AssemblyName ?? "Generated"));
+            .Select(static (compilation, _) => compilation.AssemblyName ?? "Generated");
 
         // Referenced assemblies
         var referenceProvider = context.MetadataReferencesProvider
@@ -499,20 +499,22 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         // Collect [Inject] properties.
         var injectProperties = new List<PropertyModel>();
         List<string>? invalidInjectProperties = null;
-        foreach (var property in GetPublicProperties(symbol))
+        List<ReflectedMemberModel>? reflectedMembers = null;
+        foreach (var (property, inject) in GetInjectProperties(symbol))
         {
-            if (property.IsStatic || (FindInjectAttribute(property) is not { } inject))
-            {
-                continue;
-            }
-
             var setter = property.GetOwnOrInheritedSetMethod();
             if ((setter is null) || (setter.DeclaredAccessibility != Accessibility.Public))
             {
+                AddReflectedMembers(reflectedMembers ??= [], property);
                 (invalidInjectProperties ??= []).Add(property.Name);
                 eligibleUnkeyed = false;
                 eligibleKeyed = false;
                 continue;
+            }
+
+            if (!IsDeclaredByImplementation(property, symbol, implementationType, compilation))
+            {
+                AddReflectedMembers(reflectedMembers ??= [], property);
             }
 
             if (IsObsoleteErrorSetter(property, setter))
@@ -575,10 +577,18 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         // Initialization callback: collect PostConstruct from lifetime attributes (BTDI0202 when they disagree).
         var postConstruct = SelectPostConstruct(symbol, out var conflictingPostConstruct);
         var postConstructMethod = postConstruct is not null ? FindPostConstructMethod(symbol, postConstruct) : null;
-        if ((postConstructMethod is not null) && IsObsoleteErrorMethod(postConstructMethod))
+        if (postConstructMethod is not null)
         {
-            eligibleUnkeyed = false;
-            eligibleKeyed = false;
+            if (!IsDeclaredByImplementation(postConstructMethod, symbol, implementationType, compilation))
+            {
+                (reflectedMembers ??= []).Add(CreateReflectedMember(postConstructMethod));
+            }
+
+            if (IsObsoleteErrorMethod(postConstructMethod))
+            {
+                eligibleUnkeyed = false;
+                eligibleKeyed = false;
+            }
         }
 
         NameScopeModel? scope = null;
@@ -605,6 +615,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             new EquatableArray<ParameterModel>(parameters),
             new EquatableArray<PropertyModel>(injectProperties),
             invalidInjectProperties is null ? [] : new EquatableArray<string>(invalidInjectProperties),
+            reflectedMembers is null ? [] : new EquatableArray<ReflectedMemberModel>(reflectedMembers),
             scope);
     }
 
@@ -651,26 +662,33 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             _ => false
         };
 
-    private static IEnumerable<IPropertySymbol> GetPublicProperties(INamedTypeSymbol symbol)
+    private static IEnumerable<(IPropertySymbol Property, AttributeData Attribute)> GetInjectProperties(INamedTypeSymbol symbol)
     {
-        HashSet<string>? hidden = null;
         for (var type = symbol; type is { SpecialType: not SpecialType.System_Object }; type = type.BaseType)
         {
-            var members = type.GetMembers();
-            foreach (var member in members)
+            foreach (var member in type.GetMembers())
             {
-                if ((member is IPropertySymbol { DeclaredAccessibility: Accessibility.Public, IsIndexer: false } property) && ((hidden is null) || !hidden.Contains(property.Name)))
+                if ((member is IPropertySymbol { DeclaredAccessibility: Accessibility.Public, IsIndexer: false, IsStatic: false } property) &&
+                    !IsHidden(property, symbol) &&
+                    (FindInjectAttribute(property) is { } attribute))
                 {
-                    yield return property;
+                    yield return (property, attribute);
                 }
             }
+        }
+    }
 
-            if (type.BaseType is { SpecialType: not SpecialType.System_Object })
+    private static bool IsHidden(IPropertySymbol property, INamedTypeSymbol symbol)
+    {
+        for (var type = symbol; !SymbolEqualityComparer.Default.Equals(type, property.ContainingType); type = type.BaseType!)
+        {
+            if (type.GetMembers(property.Name).Any(static x => x.DeclaredAccessibility == Accessibility.Public))
             {
-                hidden ??= new HashSet<string>(StringComparer.Ordinal);
-                hidden.UnionWith(members.Where(static x => x.DeclaredAccessibility == Accessibility.Public).Select(static x => x.Name));
+                return true;
             }
         }
+
+        return false;
     }
 
     private static AttributeData? FindInjectAttribute(IPropertySymbol property)
@@ -678,7 +696,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         var attribute = property.FindAttribute(InjectAttributeName);
         for (var current = property.OverriddenProperty; (attribute is null) && (current is not null); current = current.OverriddenProperty)
         {
-            if (CanHaveAttribute(current, HasInjectAttribute))
+            if (CanHaveAttribute(current, static x => HasInjectAttribute(x.AttributeLists)))
             {
                 attribute = current.FindAttribute(InjectAttributeName);
             }
@@ -687,9 +705,9 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         return attribute;
     }
 
-    private static bool HasInjectAttribute(MemberDeclarationSyntax declaration)
+    private static bool HasInjectAttribute(SyntaxList<AttributeListSyntax> attributeLists)
     {
-        foreach (var attributeList in declaration.AttributeLists)
+        foreach (var attributeList in attributeLists)
         {
             foreach (var attribute in attributeList.Attributes)
             {
@@ -703,16 +721,45 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         return false;
     }
 
+    private static bool IsDeclaredByImplementation(ISymbol member, INamedTypeSymbol symbol, string implementationType, Compilation compilation) =>
+        !member.IsOverride &&
+        SymbolEqualityComparer.Default.Equals(member.ContainingType, symbol) &&
+        SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly) &&
+        (implementationType.IndexOf('<') < 0) &&
+        (implementationType.IndexOf('@') < 0);
+
+    private static void AddReflectedMembers(List<ReflectedMemberModel> members, IPropertySymbol property)
+    {
+        for (var declared = property; declared is not null; declared = declared.OverriddenProperty)
+        {
+            members.Add(new ReflectedMemberModel(declared.Name, ToSignature(declared.ContainingType), declared.ContainingAssembly.Name));
+        }
+    }
+
+    private static ReflectedMemberModel CreateReflectedMember(IMethodSymbol method) =>
+        new(method.Name + "()", ToSignature(method.ContainingType), method.ContainingAssembly.Name);
+
+    private static string ToSignature(INamespaceOrTypeSymbol symbol)
+    {
+        var container = (INamespaceOrTypeSymbol)symbol.ContainingType ?? symbol.ContainingNamespace;
+        return container is INamespaceSymbol { IsGlobalNamespace: true }
+            ? symbol.MetadataName
+            : ToSignature(container) + "." + symbol.MetadataName;
+    }
+
     private static bool HasRequiredMemberOtherThan(INamedTypeSymbol symbol, List<PropertyModel> injectProperties)
     {
-        for (var type = symbol; type is not null; type = type.BaseType)
+        for (var type = symbol; type is { SpecialType: not SpecialType.System_Object }; type = type.BaseType)
         {
             foreach (var member in type.GetMembers())
             {
-                if ((member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }) &&
-                    injectProperties.All(x => x.Name != member.Name))
+                if (member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true })
                 {
-                    return true;
+                    var name = member.Name;
+                    if (injectProperties.All(x => x.Name != name))
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -1598,7 +1645,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             return null;
         }
 
-        return Results.Success(new CollectedTargetModel(null, ToKey(service), null, lifetime, CollectedKinds.ServiceOnly, invocation.SyntaxTree.FilePath, invocation.SpanStart));
+        return Results.Success(new CollectedTargetModel(null, ToKey(service), null, lifetime, CollectedKinds.ServiceOnly, [], invocation.SyntaxTree.FilePath, invocation.SpanStart));
     }
 
     // TODO
@@ -1609,15 +1656,20 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             return null;
         }
 
+        if (implementationSymbol.IsAbstract || (implementationSymbol.TypeKind != TypeKind.Class))
+        {
+            return null;
+        }
+
         // closed generic は対象 (new Foo<int>() は生成可能)。open generic 定義と型パラメータを含む場合は対象外
         // Closed generics are eligible (new Foo<int>() can be generated); open generic definitions and types
         // containing type parameters are not.
-        if (implementationSymbol.IsUnboundGenericType ||
-            implementationSymbol.IsAbstract ||
-            (implementationSymbol.TypeKind != TypeKind.Class) ||
-            implementationSymbol.TypeArguments.Any(ContainsTypeParameter))
+        if (implementationSymbol.IsUnboundGenericType || implementationSymbol.TypeArguments.Any(ContainsTypeParameter))
         {
-            return null;
+            var members = SelectReflectedMembers(implementationSymbol.OriginalDefinition);
+            return members.Count > 0
+                ? Results.Success(new CollectedTargetModel(null, string.Empty, null, null, CollectedKinds.ActivationOnly, members, invocation.SyntaxTree.FilePath, invocation.SpanStart))
+                : null;
         }
 
         // 生成ファクトリ (new 直書き) が現在のアセンブリから参照できること
@@ -1626,14 +1678,84 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         if (!IsReferable(implementationSymbol, context.SemanticModel.Compilation))
         {
             return new Result<CollectedTargetModel>(
-                new CollectedTargetModel(null, serviceType, null, lifetime, kind, invocation.SyntaxTree.FilePath, invocation.SpanStart),
+                new CollectedTargetModel(null, serviceType, null, lifetime, kind, SelectReflectedMembers(implementationSymbol.OriginalDefinition), invocation.SyntaxTree.FilePath, invocation.SpanStart),
                 new EquatableArray<DiagnosticInfo>([new DiagnosticInfo(Diagnostics.ImplementationNotReferable, LocationInfo.CreateFrom(invocation), implementationSymbol.ToDisplayString())]));
         }
 
         var factory = CreateFactoryModel(implementationSymbol, context.SemanticModel.Compilation);
         return Results.Success((kind == CollectedKinds.Keyed ? factory.EligibleKeyed : factory.EligibleUnkeyed)
-            ? new CollectedTargetModel(factory, serviceType, ContainsUnresolvedName(serviceArgument) ? null : ToName(serviceArgument), lifetime, kind, invocation.SyntaxTree.FilePath, invocation.SpanStart)
-            : new CollectedTargetModel(null, serviceType, null, lifetime, kind, invocation.SyntaxTree.FilePath, invocation.SpanStart));
+            ? new CollectedTargetModel(factory, serviceType, ContainsUnresolvedName(serviceArgument) ? null : ToName(serviceArgument), lifetime, kind, [], invocation.SyntaxTree.FilePath, invocation.SpanStart)
+            : new CollectedTargetModel(null, serviceType, null, lifetime, kind, factory.HasReflectedMember ? CreateReflectedMembers(implementationSymbol) : [], invocation.SyntaxTree.FilePath, invocation.SpanStart));
+    }
+
+    private static EquatableArray<ReflectedMemberModel> SelectReflectedMembers(INamedTypeSymbol symbol) =>
+        CanHaveReflectedMember(symbol) ? CreateReflectedMembers(symbol) : [];
+
+    private static EquatableArray<ReflectedMemberModel> CreateReflectedMembers(INamedTypeSymbol symbol)
+    {
+        List<ReflectedMemberModel>? members = null;
+        foreach (var (property, _) in GetInjectProperties(symbol))
+        {
+            AddReflectedMembers(members ??= [], property);
+        }
+
+        if ((SelectPostConstruct(symbol, out _) is { } postConstruct) && (FindPostConstructMethod(symbol, postConstruct) is { } method))
+        {
+            (members ??= []).Add(CreateReflectedMember(method));
+        }
+
+        return members is null ? [] : new EquatableArray<ReflectedMemberModel>(members);
+    }
+
+    private static bool CanHaveReflectedMember(INamedTypeSymbol symbol)
+    {
+        for (var type = symbol; type is { SpecialType: not SpecialType.System_Object }; type = type.BaseType)
+        {
+            var references = type.DeclaringSyntaxReferences;
+            if (references.IsEmpty)
+            {
+                return true;
+            }
+
+            foreach (var reference in references)
+            {
+                if ((reference.GetSyntax() is TypeDeclarationSyntax declaration) && (HasPostConstruct(declaration.AttributeLists) || HasInjectProperty(declaration)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasPostConstruct(SyntaxList<AttributeListSyntax> attributeLists)
+    {
+        foreach (var attributeList in attributeLists)
+        {
+            foreach (var attribute in attributeList.Attributes)
+            {
+                if ((attribute.ArgumentList is { } argumentList) && argumentList.Arguments.Any(static x => x.NameEquals?.Name.Identifier.ValueText == "PostConstruct"))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasInjectProperty(TypeDeclarationSyntax declaration)
+    {
+        foreach (var member in declaration.Members)
+        {
+            if ((member is PropertyDeclarationSyntax property) && HasInjectAttribute(property.AttributeLists))
+            {
+                return true;
+            }
+        }
+
+        return (declaration is RecordDeclarationSyntax { ParameterList: { } parameterList }) && parameterList.Parameters.Any(static x => HasInjectAttribute(x.AttributeLists));
     }
 
     // ------------------------------------------------------------
@@ -1817,13 +1939,17 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             // The PostConstruct specification wins over the attribute derived value; an invalid one reports BTDI0201.
             if (postConstruct is not null)
             {
-                if (FindPostConstructMethod(type, postConstruct) is null)
+                if (FindPostConstructMethod(type, postConstruct) is not { } method)
                 {
                     models.Add(Results.Error<FactoryModel>(new DiagnosticInfo(Diagnostics.InvalidPostConstruct, location, postConstruct, displayName)));
                     continue;
                 }
 
                 factory = factory with { PostConstruct = postConstruct, InvalidPostConstruct = false, ConflictingPostConstruct = false };
+                if (!IsDeclaredByImplementation(method, type, factory.ImplementationType, compilation))
+                {
+                    factory = factory with { ReflectedMembers = new EquatableArray<ReflectedMemberModel>([.. factory.ReflectedMembers, CreateReflectedMember(method)]) };
+                }
             }
 
             models.Add(Results.Success(factory));
@@ -2164,7 +2290,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             new GenerationModel(
                 assemblyName,
                 new EquatableArray<ComponentModel>(Array.ConvertAll(components, static x => new ComponentModel(x.Factory, x.Lifetime, x.AsType, x.AsTypeName, x.KeyLiteral, x.IsKeyExpression, x.Tracking, x.WithInterfaces, x.Interfaces, x.Scope))),
-                new EquatableArray<CollectedModel>(Array.ConvertAll(sortedCollected, static x => new CollectedModel(x.Factory, x.ServiceType, x.ServiceTypeName, x.Lifetime, x.Kind))),
+                new EquatableArray<CollectedModel>(Array.ConvertAll(sortedCollected, static x => new CollectedModel(x.Factory, x.ServiceType, x.ServiceTypeName, x.Lifetime, x.Kind, x.ReflectedMembers))),
                 new EquatableArray<ConventionMethodModel>(conventionMethods),
                 new EquatableArray<string>(skippedClasses.Keys),
                 closedGenerics.Factories,
@@ -2343,9 +2469,10 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         var inlineTargetMap = BuildInlineTargetMap(components, collected, conventionMethods);
         var enumerableModels = BuildEnumerableModels(components, collected, conventionMethods);
-        if ((components.Count > 0) || (unkeyedFactories.Count > 0) || (keyedFactories.Count > 0) || (enumerableModels.Count > 0) || (referencedModules.Count > 0) || (generatedInitializers.Count > 0))
+        var reflectedMembers = CollectReflectedMembers(assemblyName, components, collected, conventionMethods, generateComponentFactoryTargets);
+        if ((components.Count > 0) || (unkeyedFactories.Count > 0) || (keyedFactories.Count > 0) || (enumerableModels.Count > 0) || (referencedModules.Count > 0) || (reflectedMembers is not null))
         {
-            EmitGeneratedComponents(context, assemblyName, components, unkeyedFactories, keyedFactories, enumerableModels, inlineTargetMap, referencedModules, generatedInitializers, scopedSources);
+            EmitGeneratedComponents(context, ToNamespace(assemblyName), components, unkeyedFactories, keyedFactories, enumerableModels, inlineTargetMap, referencedModules, generatedInitializers, reflectedMembers, scopedSources);
         }
 
         // ---- 規約登録メソッドの本体 / convention registration method bodies ----
@@ -2414,6 +2541,97 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             ClassName = className;
             HintName = hintName;
         }
+    }
+
+    private static List<ReflectedMemberModel>? CollectReflectedMembers(
+        string assemblyName,
+        EquatableArray<ComponentModel> components,
+        EquatableArray<CollectedModel> collected,
+        EquatableArray<ConventionMethodModel> conventionMethods,
+        EquatableArray<FactoryModel> generateComponentFactoryTargets)
+    {
+        List<ReflectedMemberModel>? members = null;
+        HashSet<ReflectedMemberModel>? added = null;
+
+        void Append(EquatableArray<ReflectedMemberModel> values)
+        {
+            foreach (var value in values)
+            {
+                AppendMember(value);
+            }
+        }
+
+        void AppendMember(ReflectedMemberModel member)
+        {
+            if ((added ??= []).Add(member))
+            {
+                (members ??= []).Add(member);
+            }
+        }
+
+        void AppendFactory(FactoryModel factory)
+        {
+            Append(factory.ReflectedMembers);
+
+            if (!factory.HasReflectedMember)
+            {
+                return;
+            }
+
+            var typeName = factory.ImplementationType.Substring("global::".Length);
+            foreach (var property in factory.InjectProperties)
+            {
+                AppendDeclared(factory, typeName, property.Name);
+            }
+
+            if ((factory.PostConstruct is not null) && !factory.InvalidPostConstruct)
+            {
+                AppendDeclared(factory, typeName, factory.PostConstruct + "()");
+            }
+        }
+
+        void AppendDeclared(FactoryModel factory, string typeName, string signature)
+        {
+            foreach (var member in factory.ReflectedMembers)
+            {
+                if (member.Signature == signature)
+                {
+                    return;
+                }
+            }
+
+            AppendMember(new ReflectedMemberModel(signature, typeName, assemblyName));
+        }
+
+        foreach (var component in components)
+        {
+            AppendFactory(component.Factory);
+        }
+
+        foreach (var model in collected)
+        {
+            if (model.Factory is not null)
+            {
+                AppendFactory(model.Factory);
+            }
+
+            Append(model.ReflectedMembers);
+        }
+
+        foreach (var method in conventionMethods)
+        {
+            foreach (var registration in method.Registrations)
+            {
+                AppendFactory(registration.Factory);
+            }
+        }
+
+        foreach (var target in generateComponentFactoryTargets)
+        {
+            AppendFactory(target);
+        }
+
+        return members;
     }
 
     // 生成 enumerable ファクトリの対象: 同一サービス型へ 2 件以上、全登録が direct (Add<S, I> 形式) かつ
@@ -3332,7 +3550,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         CSharpCompilation.Create(key.AssemblyName, references: references, options: key.Options as CSharpCompilationOptions);
 
     // TODO
-    private static void EmitGeneratedComponents(SourceProductionContext context, string assemblyName, ComponentModel[] components, List<FactoryModel> unkeyedFactories, List<FactoryModel> keyedFactories, List<(string ElementServiceType, string ElementServiceTypeName, List<FactoryModel> Elements)> enumerableModels, InlineTargetMap inlineMap, EquatableArray<string> referencedModules, List<(string ImplementationType, string PostConstruct)> generatedInitializers, ScopedSourceMap scopedSources)
+    private static void EmitGeneratedComponents(SourceProductionContext context, string assemblyName, ComponentModel[] components, List<FactoryModel> unkeyedFactories, List<FactoryModel> keyedFactories, List<(string ElementServiceType, string ElementServiceTypeName, List<FactoryModel> Elements)> enumerableModels, InlineTargetMap inlineMap, EquatableArray<string> referencedModules, List<(string ImplementationType, string PostConstruct)> generatedInitializers, List<ReflectedMemberModel>? reflectedMembers, ScopedSourceMap scopedSources)
     {
         using var builder = new SourceBuilder();
         builder.AutoGenerated();
@@ -3356,6 +3574,14 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         builder.AppendLine("public static class GeneratedComponents");
         builder.BeginScope();
+
+        if (reflectedMembers is not null)
+        {
+            foreach (var member in reflectedMembers)
+            {
+                builder.Indent().Append("[global::System.Diagnostics.CodeAnalysis.DynamicDependency(\"").Append(member.Signature).Append("\", \"").Append(member.TypeName).Append("\", \"").Append(member.AssemblyName).Append("\")]").NewLine();
+            }
+        }
 
         builder.AppendLine("[ModuleInitializer]");
         builder.AppendLine("internal static void InitializeGeneratedFactories()");

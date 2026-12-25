@@ -65,6 +65,7 @@ public sealed class PipelineCacheTests
     [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddTransient<IService, Service>(); } public sealed class Service : IService;")]
     [InlineData("public static partial class Registrations { [ComponentRegistration(Lifetime.Singleton, \"Service$\")] public static partial IServiceCollection AddServices(this IServiceCollection services); } public sealed class FooService;")]
     [InlineData("[Transient(As = typeof(IMade), Key = 1)] [Singleton(WithInterfaces = true)] public sealed class FooService(Made value) : IMade, IOther; public static partial class Registrations { [ComponentRegistration(Lifetime.Singleton, \"Service$\", As = typeof(IMade))] public static partial IServiceCollection AddServices(this IServiceCollection services); }")]
+    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IRepository<>), typeof(Repository<>)); } public interface IRepository<T>; public sealed class Repository<T> : IRepository<T> { [Inject] public Component Component { get; set; } = default!; }")]
     public void EditAboveRegistrationKeepsCodeCached(string declaration)
     {
         // Arrange
