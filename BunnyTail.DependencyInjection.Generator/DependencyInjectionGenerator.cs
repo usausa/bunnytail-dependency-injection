@@ -1863,7 +1863,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         var ns = definition.ContainingNamespace;
         var nested = String.Join("+", parts);
-        return (ns is null) || ns.IsGlobalNamespace ? nested : ns.ToDisplayString() + "." + nested;
+        return (ns is null) || ns.IsGlobalNamespace ? nested : ToSignature(ns) + "." + nested;
     }
 
     // TODO
@@ -1900,7 +1900,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         var models = ImmutableArray.CreateBuilder<Result<FactoryModel>>(context.Attributes.Length);
         foreach (var attribute in context.Attributes)
         {
-            var location = LocationInfo.CreateFrom(context.TargetNode);
+            var location = LocationInfo.CreateFrom(attribute.ApplicationSyntaxReference?.GetSyntax() ?? context.TargetNode);
             if ((attribute.ConstructorArguments.Length != 1) ||
                 (attribute.ConstructorArguments[0].Value is not INamedTypeSymbol type))
             {
@@ -2100,7 +2100,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             NameScopeModel? scope = null;
             var interfaces = withInterfaces ? CollectInterfaces(type, compilation, isReferenced: false, out scope) : [];
             candidates.Add(new CandidateModel(
-                type.ContainingNamespace.IsGlobalNamespace ? string.Empty : type.ContainingNamespace.ToDisplayString(),
+                type.ContainingNamespace.IsGlobalNamespace ? string.Empty : ToSignature(type.ContainingNamespace),
                 type.Name,
                 CreateFactoryModel(type, compilation),
                 null,
@@ -2160,6 +2160,9 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             .OrderBy(static x => x.FilePath, StringComparer.Ordinal)
             .ThenBy(static x => x.SpanStart)
             .ToArray();
+
+        var factoryTargets = generateComponentFactoryTargets.SelectValue().ToArray();
+        var initializerFactories = SelectInitializerFactories(factoryTargets);
 
         // 規約マッチ (メソッドごと)
         // Convention matching (per method).
@@ -2242,7 +2245,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                     var interfaces = pattern.WithInterfaces && (pattern.AsType is null)
                         ? SelectInterfaces(candidate.Interfaces, ignoreInterfaces, candidate.Factory.ImplementationTypeName, pattern.Location ?? method.Value.Location, diagnostics)
                         : [];
-                    registrations.Add(new ConventionRegistrationModel(candidate.Factory, pattern.Lifetime, pattern.AsType ?? candidate.Factory.ImplementationType, pattern.AsTypeName, interfaces, interfaces.Count > 0 ? candidate.Scope : pattern.Scope));
+                    registrations.Add(new ConventionRegistrationModel(SelectFactory(candidate.Factory, initializerFactories), pattern.Lifetime, pattern.AsType ?? candidate.Factory.ImplementationType, pattern.AsTypeName, interfaces, interfaces.Count > 0 ? candidate.Scope : pattern.Scope));
                 }
 
                 if (!patternMatched)
@@ -2286,6 +2289,29 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             diagnostics.Add(new DiagnosticInfo(Diagnostics.ValueTypeRuntimeGeneric, warning.Location, warning.DisplayName));
         }
 
+        var closedFactories = closedGenerics.Factories;
+        if (initializerFactories is not null)
+        {
+            for (var i = 0; i < components.Length; i++)
+            {
+                if (initializerFactories.TryGetValue(components[i].Factory.ImplementationType, out var factory))
+                {
+                    components[i] = components[i] with { Factory = factory };
+                }
+            }
+
+            for (var i = 0; i < sortedCollected.Length; i++)
+            {
+                if ((sortedCollected[i].Factory is { } collectedFactory) && initializerFactories.TryGetValue(collectedFactory.ImplementationType, out var factory))
+                {
+                    sortedCollected[i] = sortedCollected[i] with { Factory = factory };
+                }
+            }
+
+            closedFactories = SelectFactories(closedFactories, initializerFactories);
+            factoryTargets = SelectFactories(factoryTargets, initializerFactories);
+        }
+
         return new Result<GenerationModel>(
             new GenerationModel(
                 assemblyName,
@@ -2293,11 +2319,32 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 new EquatableArray<CollectedModel>(Array.ConvertAll(sortedCollected, static x => new CollectedModel(x.Factory, x.ServiceType, x.ServiceTypeName, x.Lifetime, x.Kind, x.ReflectedMembers))),
                 new EquatableArray<ConventionMethodModel>(conventionMethods),
                 new EquatableArray<string>(skippedClasses.Keys),
-                closedGenerics.Factories,
-                new EquatableArray<FactoryModel>(generateComponentFactoryTargets.SelectValue()),
+                closedFactories,
+                new EquatableArray<FactoryModel>(factoryTargets),
                 referencedModules),
             new EquatableArray<DiagnosticInfo>(diagnostics));
     }
+
+    private static Dictionary<string, FactoryModel>? SelectInitializerFactories(EquatableArray<FactoryModel> targets)
+    {
+        Dictionary<string, FactoryModel>? factories = null;
+        foreach (var target in targets)
+        {
+            if (target.PostConstruct is not null)
+            {
+                factories ??= new Dictionary<string, FactoryModel>(StringComparer.Ordinal);
+                factories[target.ImplementationType] = target;
+            }
+        }
+
+        return factories;
+    }
+
+    private static FactoryModel SelectFactory(FactoryModel factory, Dictionary<string, FactoryModel>? initializerFactories) =>
+        (initializerFactories is not null) && initializerFactories.TryGetValue(factory.ImplementationType, out var target) ? target : factory;
+
+    private static FactoryModel[] SelectFactories(FactoryModel[] factories, Dictionary<string, FactoryModel> initializerFactories) =>
+        Array.ConvertAll(factories, x => SelectFactory(x, initializerFactories));
 
     private static void MergeRegistrations(List<ConventionRegistrationModel> registrations)
     {
@@ -2798,6 +2845,10 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var warned = new HashSet<string>(StringComparer.Ordinal);
+        SemanticModel? semanticModel = null;
+        SemanticModel SelectSemanticModel(SyntaxTree tree) =>
+            semanticModel?.SyntaxTree == tree ? semanticModel : semanticModel = compilation.GetSemanticModel(tree);
+
         foreach (var usage in usages.OrderBy(static x => x.FilePath, StringComparer.Ordinal).ThenBy(static x => x.SpanStart))
         {
             token.ThrowIfCancellationRequested();
@@ -2807,7 +2858,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
                 (tree.GetRoot(token) is not { } root) ||
                 (usage.SpanStart + usage.SpanLength > root.FullSpan.End) ||
                 (root.FindNode(new TextSpan(usage.SpanStart, usage.SpanLength), getInnermostNodeForTie: true) is not TypeSyntax typeSyntax) ||
-                (compilation.GetSemanticModel(tree).GetTypeInfo(typeSyntax, token).Type is not INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false } closed) ||
+                (SelectSemanticModel(tree).GetTypeInfo(typeSyntax, token).Type is not INamedTypeSymbol { IsGenericType: true, IsUnboundGenericType: false } closed) ||
                 !registrations.TryGetValue(DefinitionKey(closed), out var registration))
             {
                 continue;
@@ -3467,7 +3518,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             return;
         }
 
-        var namespaceName = type.ContainingNamespace.IsGlobalNamespace ? string.Empty : type.ContainingNamespace.ToDisplayString();
+        var namespaceName = type.ContainingNamespace.IsGlobalNamespace ? string.Empty : ToSignature(type.ContainingNamespace);
         var matchedFilter = false;
         foreach (var (regex, filterNamespace, _) in filters)
         {
@@ -4019,7 +4070,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             {
                 if (!factory.InvalidPostConstruct)
                 {
-                    builder.Indent().Append("instance.").Append(factory.PostConstruct).Append("();").NewLine();
+                    builder.Indent().Append("instance.").Append(CSharpIdentifier.Escape(factory.PostConstruct)).Append("();").NewLine();
                 }
             }
             else if (factory.InitializableInterface)
@@ -4224,7 +4275,7 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
             builder.Append("static provider => ((global::BunnyTail.DependencyInjection.ServiceProviderScope)provider).GetRequiredService<").Append(implementationType).Append(">(), ");
         }
 
-        builder.Append(ServiceLifetimeReference).Append('.').Append(lifetime).Append("));").NewLine();
+        builder.Append(ServiceLifetimeReference).Append('.').Append(lifetime).Append(", typeof(").Append(implementationType).Append(")));").NewLine();
 
         if (interfaceType.IsUncertain)
         {

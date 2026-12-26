@@ -1592,6 +1592,130 @@ public sealed class GeneratedCodeTests
     }
 
     [Fact]
+    public void PostConstructOfGenerateComponentFactoryIsCalledInEveryRegistration()
+    {
+        // Arrange
+        const string source = """
+            using System;
+            using System.Linq;
+
+            using BunnyTail.DependencyInjection;
+            using Demo;
+            using Microsoft.Extensions.DependencyInjection;
+
+            [assembly: GenerateComponentFactory(typeof(Attributed), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(AttributedKeyed), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(AttributedReset), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(Added), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(AddedKeyed), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(Parameter), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(FirstElement), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(SecondElement), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(Activated), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(FooService), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(Repository<int>), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(Twice))]
+            [assembly: GenerateComponentFactory(typeof(Twice), PostConstruct = "Reset")]
+            [assembly: GenerateComponentFactory(typeof(Twice), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(TwiceReversed), PostConstruct = "Setup")]
+            [assembly: GenerateComponentFactory(typeof(TwiceReversed))]
+
+            namespace Demo
+            {
+                public abstract class Component
+                {
+                    public string Log { get; private set; } = String.Empty;
+
+                    public void Setup() => Log += nameof(Setup);
+
+                    public void Reset() => Log += nameof(Reset);
+                }
+
+                public interface IElement;
+
+                public interface IRepository<T>;
+
+                [Transient]
+                public sealed class Attributed : Component;
+
+                [Transient(Key = "a")]
+                public sealed class AttributedKeyed : Component;
+
+                [Transient(PostConstruct = nameof(Reset))]
+                public sealed class AttributedReset : Component;
+
+                public sealed class Added : Component;
+
+                public sealed class AddedKeyed : Component;
+
+                public sealed class Parameter : Component;
+
+                public sealed class FirstElement : Component, IElement;
+
+                public sealed class SecondElement : Component, IElement;
+
+                public sealed class Activated : Component;
+
+                public sealed class FooService : Component;
+
+                public sealed class Repository<T> : Component, IRepository<T>;
+
+                public sealed class Twice : Component;
+
+                public sealed class TwiceReversed : Component;
+
+                [Transient]
+                public sealed class Consumer(Parameter parameter, IRepository<int> repository)
+                {
+                    public object[] Values => [parameter, repository];
+                }
+
+                public static partial class Entry
+                {
+                    [ComponentRegistration(Lifetime.Transient, "Service$")]
+                    public static partial IServiceCollection AddServices(this IServiceCollection services);
+
+                    public static string Run()
+                    {
+                        var services = App.GeneratedComponents.RegisterComponents(new ServiceCollection()).AddServices();
+                        services.AddTransient<Added>();
+                        services.AddKeyedTransient<AddedKeyed>("a");
+                        services.AddTransient<Parameter>();
+                        services.AddTransient<IElement, FirstElement>();
+                        services.AddTransient<IElement, SecondElement>();
+                        services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+                        services.AddTransient(typeof(Twice).Assembly.GetType("Demo.Twice")!);
+                        services.AddTransient(typeof(Twice).Assembly.GetType("Demo.TwiceReversed")!);
+                        using var provider = services.BuildGeneratedServiceProvider();
+                        object[] values =
+                        [
+                            provider.GetRequiredService<Attributed>(),
+                            provider.GetRequiredKeyedService<AttributedKeyed>("a"),
+                            provider.GetRequiredService<AttributedReset>(),
+                            provider.GetRequiredService<Added>(),
+                            provider.GetRequiredKeyedService<AddedKeyed>("a"),
+                            .. provider.GetRequiredService<Consumer>().Values,
+                            .. provider.GetServices<IElement>(),
+                            provider.Activate<Activated>(),
+                            provider.GetRequiredService<FooService>(),
+                            provider.GetRequiredService<Twice>(),
+                            provider.GetRequiredService<TwiceReversed>()
+                        ];
+                        return String.Join(", ", values.Cast<Component>().Where(static x => x.Log != nameof(Component.Setup)).Select(static x => $"{x.GetType().Name}={x.Log}"));
+                    }
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("App").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Equal(string.Empty, result.LoadAssembly().GetType("Demo.Entry")!.GetMethod("Run")!.Invoke(null, null));
+    }
+
+    [Fact]
     public void ServicesMadeByAnotherGeneratorAreRegistered()
     {
         // Arrange

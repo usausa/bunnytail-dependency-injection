@@ -481,6 +481,11 @@ internal sealed class ServiceRegistry
             _ => ResultCache.None
         };
 
+        if (descriptor is ForwardingServiceDescriptor forwarding)
+        {
+            _ = GetEntry(new ServiceIdentifier(forwarding.TargetType, effectiveKey));
+        }
+
         // Transient tracking can be disabled per registration or globally. Root/Scoped disposal is always tracked.
         var trackDisposable = (descriptor is not ForwardingServiceDescriptor) && ((cache != ResultCache.None) || ResolveTransientTracking(descriptor));
 

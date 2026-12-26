@@ -794,7 +794,7 @@ public sealed class GeneratorOutputTests
     private static IEnumerable<string> SelectRegistrations(string generated) =>
         Regex.Matches(
                 generated.Replace("global::Demo.", string.Empty, StringComparison.Ordinal),
-                @"ServiceCollectionServiceExtensions\.Add(\w+<.+>)\(services\);|ForwardingServiceDescriptor\(typeof\((.+)\), static .+\.GetRequiredService<(.+)>\(\), .+\.(\w+)\)\);")
+                @"ServiceCollectionServiceExtensions\.Add(\w+<.+>)\(services\);|ForwardingServiceDescriptor\(typeof\((.+)\), static .+\.GetRequiredService<(.+)>\(\), .+\.(\w+), typeof\(\3\)\)\);")
             .Select(static x => x.Groups[1].Success ? x.Groups[1].Value : $"{x.Groups[4].Value}<{x.Groups[2].Value}> -> {x.Groups[3].Value}");
 
     [Fact]
@@ -1737,6 +1737,38 @@ public sealed class GeneratorOutputTests
         Assert.Contains("AddSingleton<global::Library.IBase, global::Library.FooService>(services);", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void NamespaceOfKeywordInReferencedAssemblyIsMatched()
+    {
+        // Arrange
+        const string library =
+            """
+            namespace Library.@event;
+
+            public sealed class FooService;
+            """;
+        const string source =
+            """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", Assembly = "Library", Namespace = "Library.event")]
+                public static partial IServiceCollection AddLibrary(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunWithLibrary(library, source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("AddSingleton<global::Library.@event.FooService>(services);", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
     //--------------------------------------------------------------------------------
     // Module aggregation
     //--------------------------------------------------------------------------------
@@ -1936,6 +1968,91 @@ public sealed class GeneratorOutputTests
         Assert.Contains("typeof(global::Demo.Repository<string>)", generated, StringComparison.Ordinal);
         Assert.Contains("typeof(global::Demo.Repository<int>)", generated, StringComparison.Ordinal);
         Assert.Contains("new global::Demo.Repository<string>())", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NamesOfKeywordAreSupported()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo.@event;
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>;
+
+            [Transient(PostConstruct = "base")]
+            public sealed class Component(IRepository<int> repository)
+            {
+                public IRepository<int> Repository { get; } = repository;
+
+                public void @base()
+                {
+                }
+            }
+
+            public sealed class FooService;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", Namespace = "Demo.event")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+
+                public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("instance.@base();", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+        Assert.Contains("new global::Demo.@event.Repository<int>())", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ClosedGenericFactoriesAreGeneratedFromUsagesOfEachFile()
+    {
+        // Arrange
+        const string source = """
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>;
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+            }
+
+            public sealed class First(IRepository<int> repository)
+            {
+                public IRepository<int> Repository { get; } = repository;
+            }
+            """;
+
+        const string addedSource = """
+            namespace Demo;
+
+            public sealed class Second(IRepository<string> repository)
+            {
+                public IRepository<string> Repository { get; } = repository;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunIncremental(source, addedSource);
+
+        // Assert
+        Assert.Contains("new global::Demo.Repository<int>())", result.SecondGeneratedText, StringComparison.Ordinal);
+        Assert.Contains("new global::Demo.Repository<string>())", result.SecondGeneratedText, StringComparison.Ordinal);
     }
 
     //--------------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 namespace BunnyTail.DependencyInjection.Tests;
 
 using BunnyTail.DependencyInjection;
+using BunnyTail.DependencyInjection.Internal;
 
 using Microsoft.Extensions.DependencyInjection;
 
@@ -349,6 +350,68 @@ public sealed class RuntimeBehaviorTests
 
         // Assert
         Assert.Equal(["scoped"], log);
+    }
+
+    public interface ICircularFirst;
+
+    public interface ICircularSecond;
+
+    public sealed class CircularFirst(ICircularSecond second) : ICircularFirst
+    {
+        public ICircularSecond Second { get; } = second;
+    }
+
+    public sealed class CircularSecond(ICircularFirst first) : ICircularSecond
+    {
+        public ICircularFirst First { get; } = first;
+    }
+
+    [Fact]
+    public void CircularDependencyThroughForwardedInterfacesThrows()
+    {
+        // Arrange
+        IServiceCollection services = new ServiceCollection();
+        services.Add(new ServiceDescriptor(typeof(CircularFirst), typeof(CircularFirst), ServiceLifetime.Singleton));
+        services.Add(new ForwardingServiceDescriptor(typeof(ICircularFirst), static provider => provider.GetRequiredService<CircularFirst>(), ServiceLifetime.Singleton, typeof(CircularFirst)));
+        services.Add(new ServiceDescriptor(typeof(CircularSecond), typeof(CircularSecond), ServiceLifetime.Singleton));
+        services.Add(new ForwardingServiceDescriptor(typeof(ICircularSecond), static provider => provider.GetRequiredService<CircularSecond>(), ServiceLifetime.Singleton, typeof(CircularSecond)));
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(provider.GetRequiredService<ICircularFirst>);
+
+        // Assert
+        Assert.Contains("+ICircularFirst -> ", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("+CircularSecond -> ", exception.Message, StringComparison.Ordinal);
+    }
+
+    public sealed class KeyedCircularFirst([FromKeyedServices("key")] ICircularSecond second) : ICircularFirst
+    {
+        public ICircularSecond Second { get; } = second;
+    }
+
+    public sealed class KeyedCircularSecond([FromKeyedServices("key")] ICircularFirst first) : ICircularSecond
+    {
+        public ICircularFirst First { get; } = first;
+    }
+
+    [Fact]
+    public void KeyedCircularDependencyThroughForwardedInterfacesThrows()
+    {
+        // Arrange
+        IServiceCollection services = new ServiceCollection();
+        services.Add(new ServiceDescriptor(typeof(KeyedCircularFirst), "key", typeof(KeyedCircularFirst), ServiceLifetime.Singleton));
+        services.Add(new ForwardingServiceDescriptor(typeof(ICircularFirst), "key", static (provider, key) => provider.GetRequiredKeyedService<KeyedCircularFirst>(key), ServiceLifetime.Singleton, typeof(KeyedCircularFirst)));
+        services.Add(new ServiceDescriptor(typeof(KeyedCircularSecond), "key", typeof(KeyedCircularSecond), ServiceLifetime.Singleton));
+        services.Add(new ForwardingServiceDescriptor(typeof(ICircularSecond), "key", static (provider, key) => provider.GetRequiredKeyedService<KeyedCircularSecond>(key), ServiceLifetime.Singleton, typeof(KeyedCircularSecond)));
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(() => provider.GetRequiredKeyedService<ICircularFirst>("key"));
+
+        // Assert
+        Assert.Contains("+ICircularFirst -> ", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("+KeyedCircularSecond -> ", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

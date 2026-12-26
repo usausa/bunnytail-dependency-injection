@@ -238,6 +238,32 @@ public sealed class DiagnosticTests
     }
 
     [Theory]
+    [InlineData("BTDI0008", "GenerateComponentFactory(typeof(Demo.NotConstructible))")]
+    [InlineData("BTDI0201", "GenerateComponentFactory(typeof(Demo.Component), PostConstruct = \"Missing\")")]
+    public void GenerateComponentFactoryDiagnosticIsReportedAtAttribute(string id, string attribute)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            [assembly: {{attribute}}]
+
+            namespace Demo;
+
+            public abstract class NotConstructible;
+
+            public sealed class Component;
+            """;
+
+        // Act
+        var diagnostic = Assert.Single(GeneratorTestHelper.CreateRunner().Run(source).Diagnostics(["BTDI"]));
+
+        // Assert
+        Assert.Equal(id, diagnostic.Id);
+        Assert.Equal(attribute, diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(diagnostic.Location.SourceSpan));
+    }
+
+    [Theory]
     [InlineData("public Component([FromKeyedServices(Kind.B)] object value) { }")]
     [InlineData("[Inject(Key = Kind.B)] public object Value { get; set; } = default!;")]
     public void Btdi0008TargetWithKeyThatCannotBeWrittenEmitsDiagnostic(string member)
