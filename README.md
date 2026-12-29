@@ -269,7 +269,7 @@ All extend `IServiceCollection`.
 | `GeneratedServiceProviderFactory` | `IServiceProviderFactory<IServiceCollection>` for `UseServiceProviderFactory` |
 | `GeneratedServiceProvider` | The provider. Adds typed `GetService<T>()` and keyed equivalents that skip the MEDI extension method dispatch |
 | `ServiceProviderScope` | A scope, and the `IServiceProvider` injected inside it. Same typed methods |
-| `GeneratedServiceProviderOptions` | `TrackTransientDisposables` plus per-type `EnableTracking` / `DisableTracking` |
+| `GeneratedServiceProviderOptions` | `TrackTransientDisposables` with per-type `EnableTracking` / `DisableTracking`, and `ValidateScopes` / `ValidateOnBuild` (both default `false`) |
 | `ITypeActivator` | Built-in service. Constructs a type from container dependencies without registering it |
 | `DisposableTracking` / `TrackingServiceDescriptor` | Per-registration disposal tracking setting, and the descriptor carrying it |
 | `ServiceFactoryReportExtensions` | Development-time diagnostics: `CreateFactoryReport()` / `DescribeRuntimeFallbacks()` |

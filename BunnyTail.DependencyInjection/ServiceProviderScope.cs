@@ -218,8 +218,14 @@ public sealed class ServiceProviderScope :
 
         lock (Sync)
         {
-            CaptureDisposableUnderLock(value);
+            if (!disposed)
+            {
+                (disposables ??= []).Add(value);
+                return;
+            }
         }
+
+        DisposeLateAndThrow(value);
     }
 
     internal void CaptureDisposableUnderLock(object? value)
@@ -231,15 +237,26 @@ public sealed class ServiceProviderScope :
 
         if (disposed)
         {
-            if (value is IDisposable d)
-            {
-                d.Dispose();
-            }
-
-            throw new ObjectDisposedException(nameof(IServiceProvider));
+            DisposeLateAndThrow(value);
         }
 
         (disposables ??= []).Add(value);
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DisposeLateAndThrow(object value)
+    {
+        if (value is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+        else
+        {
+            Task.Run(() => ((IAsyncDisposable)value).DisposeAsync().AsTask()).GetAwaiter().GetResult();
+        }
+
+        throw new ObjectDisposedException(nameof(IServiceProvider));
     }
 
     //--------------------------------------------------------------------------------

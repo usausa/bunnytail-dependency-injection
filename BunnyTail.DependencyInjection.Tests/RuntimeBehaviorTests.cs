@@ -432,6 +432,64 @@ public sealed class RuntimeBehaviorTests
         Assert.Throws<ObjectDisposedException>(scope.ServiceProvider.GetRequiredService<SlowDependency>);
     }
 
+    [Theory]
+    [InlineData(ServiceLifetime.Transient)]
+    [InlineData(ServiceLifetime.Scoped)]
+    public void InstanceCreatedWhileScopeIsDisposedIsDisposed(ServiceLifetime lifetime)
+    {
+        // Arrange
+        var log = new List<string>();
+        IServiceCollection services = new ServiceCollection();
+        services.Add(new ServiceDescriptor(
+            typeof(TrackedDisposable),
+            x =>
+            {
+                ((IDisposable)x).Dispose();
+                return new TrackedDisposable(log, "sync");
+            },
+            lifetime));
+        services.Add(new ServiceDescriptor(
+            typeof(TrackedAsyncDisposable),
+            x =>
+            {
+                ((IDisposable)x).Dispose();
+                return new TrackedAsyncDisposable(log, "async");
+            },
+            lifetime));
+        using var provider = services.BuildGeneratedServiceProvider();
+        using var scope1 = provider.CreateScope();
+        using var scope2 = provider.CreateScope();
+
+        // Act & Assert
+        Assert.Throws<ObjectDisposedException>(scope1.ServiceProvider.GetRequiredService<TrackedDisposable>);
+        Assert.Throws<ObjectDisposedException>(scope2.ServiceProvider.GetRequiredService<TrackedAsyncDisposable>);
+        Assert.Equal(["sync", "async"], log);
+    }
+
+    private sealed class ScopeUsingAsyncDisposable(IDisposable scope) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() =>
+            await Task.Run(scope.Dispose).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+    }
+
+    [Fact]
+    public void InstanceCreatedWhileScopeIsDisposedIsDisposedOutsideLock()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        services.AddTransient(static x =>
+        {
+            var disposable = (IDisposable)x;
+            disposable.Dispose();
+            return new ScopeUsingAsyncDisposable(disposable);
+        });
+        using var provider = services.BuildGeneratedServiceProvider();
+        using var scope = provider.CreateScope();
+
+        // Act & Assert
+        Assert.Throws<ObjectDisposedException>(scope.ServiceProvider.GetRequiredService<ScopeUsingAsyncDisposable>);
+    }
+
     [Fact]
     public void ConcurrentDisposalOfScopesIsIsolated()
     {
