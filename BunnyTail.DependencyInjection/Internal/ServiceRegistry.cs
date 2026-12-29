@@ -51,6 +51,12 @@ internal sealed class ServiceRegistry
 
     private readonly Dictionary<Type, DisposableTracking>? trackingOverrides;
 
+    // Validation
+
+    private readonly ScopeValidator? scopeValidator;
+
+    private readonly bool validateOnBuild;
+
     // Misc
 
     private readonly Lock tableSync = new();
@@ -78,6 +84,8 @@ internal sealed class ServiceRegistry
     {
         trackTransientDisposables = options?.TrackTransientDisposables ?? true;
         trackingOverrides = options?.TrackingOverrides is { Count: > 0 } overrides ? new Dictionary<Type, DisposableTracking>(overrides) : null;
+        scopeValidator = options is { ValidateScopes: true } ? new ScopeValidator() : null;
+        validateOnBuild = options is { ValidateOnBuild: true };
 
         typeTable = new FixedTypeServiceTable([]);
         keyedTable = new FixedKeyedServiceTable([]);
@@ -110,8 +118,13 @@ internal sealed class ServiceRegistry
         entries[new ServiceIdentifier(typeof(IServiceProviderIsKeyedService), null)] = new ConstantAccessor(provider);
         entries[new ServiceIdentifier(typeof(ITypeActivator), null)] = new ServiceProviderAccessor();
 
+        if (validateOnBuild)
+        {
+            ValidateDescriptors();
+        }
+
         // Warmup
-        var typeEntries = new List<KeyValuePair<Type, ServiceAccessor>>
+        var typeEntries = new List<KeyValuePair<Type, ServiceAccessor>>(8)
         {
             new(typeof(IServiceProvider), entries[new ServiceIdentifier(typeof(IServiceProvider), null)]!),
             new(typeof(IServiceScopeFactory), entries[new ServiceIdentifier(typeof(IServiceScopeFactory), null)]!),
@@ -132,9 +145,9 @@ internal sealed class ServiceRegistry
             ServiceAccessor? accessor;
             try
             {
-                accessor = GetEntry(id);
+                accessor = GetEntrySlow(id);
             }
-            catch (InvalidOperationException)
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
                 continue;
             }
@@ -164,6 +177,48 @@ internal sealed class ServiceRegistry
     //--------------------------------------------------------------------------------
 
     private int NextSlot() => Interlocked.Increment(ref slotCounter) - 1;
+
+    //--------------------------------------------------------------------------------
+    // Validation
+    //--------------------------------------------------------------------------------
+
+    private void ValidateDescriptors()
+    {
+        List<Exception>? exceptions = null;
+        foreach (var descriptor in descriptors)
+        {
+            if (descriptor.ServiceType.IsGenericTypeDefinition)
+            {
+                continue;
+            }
+
+            try
+            {
+                ValidateDescriptor(descriptor);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                (exceptions ??= []).Add(new InvalidOperationException($"Error while validating the service descriptor '{descriptor}': {e.Message}", e));
+            }
+        }
+
+        if (exceptions is not null)
+        {
+            throw new AggregateException("Some services are not able to be constructed", exceptions);
+        }
+    }
+
+    private void ValidateDescriptor(ServiceDescriptor descriptor)
+    {
+        var id = new ServiceIdentifier(descriptor.ServiceType, descriptor.IsKeyedService ? descriptor.ServiceKey : null);
+        var accessor = ReferenceEquals(exactMap[id][^1], descriptor)
+            ? GetEntry(id)
+            : TryRealizeDescriptor(descriptor, id.ServiceType, id.Key, throwOnConstraintViolation: true);
+        if (accessor is not null)
+        {
+            scopeValidator?.GetUsage(accessor)?.ThrowIfCaptive();
+        }
+    }
 
     //--------------------------------------------------------------------------------
     // Diagnostics
@@ -218,13 +273,13 @@ internal sealed class ServiceRegistry
 
         // Descriptor-less accessor: fresh instance per call, never captured by the container.
         // Generated factory adoption, constructor selection, [Inject] and PostConstruct all come from the shared pipeline
-        var accessor = CreateConstructorAccessor(type, type, ResultCache.None, serviceKey: null, trackDisposable: false);
+        var accessor = CreateConstructorAccessor(type, type, ResultCache.None, serviceKey: null, trackDisposable: false, throwOnConstraintViolation: false);
         if (accessor is null)
         {
             throw new InvalidOperationException($"Type activation failed. type=[{type}]");
         }
 
-        return accessor;
+        return scopeValidator is null ? accessor : scopeValidator.Wrap(accessor, type);
     }
 
     [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "The report is a development time diagnostic, and the types come from registrations the container already holds.")]
@@ -248,7 +303,7 @@ internal sealed class ServiceRegistry
             {
                 accessor = GetEntry(new ServiceIdentifier(descriptor.ServiceType, key));
             }
-            catch (InvalidOperationException)
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
                 accessor = null;
             }
@@ -267,13 +322,14 @@ internal sealed class ServiceRegistry
         // ReSharper disable once LoopCanBeConvertedToQuery
         foreach (var pair in activationTable.ToArray())
         {
-            var status = pair.Value switch
+            var accessor = ScopeValidator.Unwrap(pair.Value);
+            var status = accessor switch
             {
                 FactoryAccessor or DependencyFactoryAccessor => Diagnostics.ServiceFactoryStatus.Generated,
                 ConstructorAccessor => Diagnostics.ServiceFactoryStatus.RuntimeFallback,
                 _ => Diagnostics.ServiceFactoryStatus.NotApplicable
             };
-            report.Add(new Diagnostics.ServiceFactoryReportEntry(pair.Key, pair.Key, null, ServiceLifetime.Transient, status, (pair.Value as ConstructorAccessor)?.Constructor));
+            report.Add(new Diagnostics.ServiceFactoryReportEntry(pair.Key, pair.Key, null, ServiceLifetime.Transient, status, (accessor as ConstructorAccessor)?.Constructor));
         }
 
         return report;
@@ -287,7 +343,8 @@ internal sealed class ServiceRegistry
     public ServiceAccessor? GetEntry(ServiceIdentifier id)
     {
         var fixedAccessor = id.Key is null ? typeTable.Get(id.ServiceType) : keyedTable.Get(id.ServiceType, id.Key);
-        return fixedAccessor ?? GetEntrySlow(id);
+        var accessor = fixedAccessor ?? GetEntrySlow(id);
+        return scopeValidator is null ? accessor : ScopeValidator.Unwrap(accessor);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -332,6 +389,11 @@ internal sealed class ServiceRegistry
         try
         {
             var created = CreateEntry(id);
+            if ((scopeValidator is not null) && (created is not null))
+            {
+                created = scopeValidator.Wrap(created, id.ServiceType);
+            }
+
             var realized = entries.GetOrAdd(id, created);
             if (realized is not null)
             {
@@ -396,7 +458,7 @@ internal sealed class ServiceRegistry
         // Exact match
         if (exactMap.TryGetValue(id, out var list))
         {
-            return TryRealizeDescriptor(list[^1], serviceType, id.Key);
+            return TryRealizeDescriptor(list[^1], serviceType, id.Key, throwOnConstraintViolation: true);
         }
 
         // Check for AnyKey match
@@ -404,7 +466,7 @@ internal sealed class ServiceRegistry
             !ReferenceEquals(id.Key, KeyedService.AnyKey) &&
             exactMap.TryGetValue(new ServiceIdentifier(serviceType, KeyedService.AnyKey), out var anyList))
         {
-            return TryRealizeDescriptor(anyList[^1], serviceType, id.Key);
+            return TryRealizeDescriptor(anyList[^1], serviceType, id.Key, throwOnConstraintViolation: true);
         }
 
         if (serviceType.IsConstructedGenericType)
@@ -414,33 +476,19 @@ internal sealed class ServiceRegistry
             // IEnumerable<T>
             if (definition == typeof(IEnumerable<>))
             {
-                return CreateEnumerableAccessor(serviceType.GenericTypeArguments[0], id.Key);
+                return CreateEnumerableAccessor(serviceType, id.Key);
             }
 
             // Open generics
             if (exactMap.TryGetValue(new ServiceIdentifier(definition, id.Key), out var openList))
             {
-                for (var i = openList.Count - 1; i >= 0; i--)
-                {
-                    var accessor = TryRealizeDescriptor(openList[i], serviceType, id.Key);
-                    if (accessor is not null)
-                    {
-                        return accessor;
-                    }
-                }
+                return TryRealizeDescriptor(openList[^1], serviceType, id.Key, throwOnConstraintViolation: true);
             }
 
             if ((id.Key is not null) && !ReferenceEquals(id.Key, KeyedService.AnyKey) &&
                 exactMap.TryGetValue(new ServiceIdentifier(definition, KeyedService.AnyKey), out var anyOpenList))
             {
-                for (var i = anyOpenList.Count - 1; i >= 0; i--)
-                {
-                    var accessor = TryRealizeDescriptor(anyOpenList[i], serviceType, id.Key);
-                    if (accessor is not null)
-                    {
-                        return accessor;
-                    }
-                }
+                return TryRealizeDescriptor(anyOpenList[^1], serviceType, id.Key, throwOnConstraintViolation: true);
             }
         }
 
@@ -451,7 +499,7 @@ internal sealed class ServiceRegistry
     // Descriptor
     //--------------------------------------------------------------------------------
 
-    private ServiceAccessor? TryRealizeDescriptor(ServiceDescriptor descriptor, Type serviceType, object? requestedKey)
+    private ServiceAccessor? TryRealizeDescriptor(ServiceDescriptor descriptor, Type serviceType, object? requestedKey, bool throwOnConstraintViolation)
     {
         var effectiveKey = descriptor.IsKeyedService
             ? (ReferenceEquals(descriptor.ServiceKey, KeyedService.AnyKey) ? requestedKey : descriptor.ServiceKey)
@@ -463,16 +511,18 @@ internal sealed class ServiceRegistry
             return cached;
         }
 
-        var created = CreateAccessor(descriptor, serviceType, effectiveKey);
+        var created = CreateAccessor(descriptor, serviceType, effectiveKey, throwOnConstraintViolation);
         if (created is null)
         {
             return null;
         }
 
+        scopeValidator?.Add(created, serviceType, []);
+
         return descriptorAccessors.GetOrAdd(cacheKey, created);
     }
 
-    private ServiceAccessor? CreateAccessor(ServiceDescriptor descriptor, Type serviceType, object? effectiveKey)
+    private ServiceAccessor? CreateAccessor(ServiceDescriptor descriptor, Type serviceType, object? effectiveKey, bool throwOnConstraintViolation)
     {
         var cache = descriptor.Lifetime switch
         {
@@ -503,7 +553,7 @@ internal sealed class ServiceRegistry
                 return new FactoryAccessor(descriptor.ImplementationFactory, cache, cache == ResultCache.Scoped ? NextSlot() : -1, trackDisposable);
             }
 
-            return CreateConstructorAccessor(descriptor.ImplementationType!, serviceType, cache, serviceKey: null, trackDisposable);
+            return CreateConstructorAccessor(descriptor.ImplementationType!, serviceType, cache, serviceKey: null, trackDisposable, throwOnConstraintViolation);
         }
 
         if (descriptor.KeyedImplementationInstance is not null)
@@ -518,7 +568,7 @@ internal sealed class ServiceRegistry
             return new KeyedFactoryAccessor(descriptor.KeyedImplementationFactory, effectiveKey, cache, cache == ResultCache.Scoped ? NextSlot() : -1, trackDisposable);
         }
 
-        return CreateConstructorAccessor(descriptor.KeyedImplementationType!, serviceType, cache, serviceKey: effectiveKey, trackDisposable);
+        return CreateConstructorAccessor(descriptor.KeyedImplementationType!, serviceType, cache, serviceKey: effectiveKey, trackDisposable, throwOnConstraintViolation);
     }
 
     private bool ResolveTransientTracking(ServiceDescriptor descriptor)
@@ -560,7 +610,8 @@ internal sealed class ServiceRegistry
         Type serviceType,
         ResultCache cache,
         object? serviceKey,
-        bool trackDisposable)
+        bool trackDisposable,
+        bool throwOnConstraintViolation)
     {
         var implType = implementationType;
         if (implType.IsGenericTypeDefinition)
@@ -569,7 +620,7 @@ internal sealed class ServiceRegistry
             {
                 implType = MakeClosedGenericType(implType, serviceType.GenericTypeArguments);
             }
-            catch (ArgumentException)
+            catch (ArgumentException) when (!throwOnConstraintViolation)
             {
                 // Invalid closed generic type
                 return null;
@@ -593,7 +644,7 @@ internal sealed class ServiceRegistry
         if (constructors.Length == 1)
         {
             var plans = BuildParameterPlans(constructors[0], implType, serviceKey, throwOnMiss: true)!;
-            return CreateFinalAccessor(implType, constructors[0], plans, serviceKey, cache, slot, trackDisposable);
+            return CreateFinalAccessor(serviceType, implType, constructors[0], plans, serviceKey, cache, slot, trackDisposable);
         }
 
         // Select best constructor according to the MEDI rules
@@ -632,7 +683,7 @@ internal sealed class ServiceRegistry
             throw new InvalidOperationException($"No constructor for type '{implType}' can be instantiated using services from the service container and default values.");
         }
 
-        return CreateFinalAccessor(implType, best, bestPlans!, serviceKey, cache, slot, trackDisposable);
+        return CreateFinalAccessor(serviceType, implType, best, bestPlans!, serviceKey, cache, slot, trackDisposable);
     }
 
     private static bool IsDisposableType(Type type) => typeof(IDisposable).IsAssignableFrom(type) || typeof(IAsyncDisposable).IsAssignableFrom(type);
@@ -681,6 +732,18 @@ internal sealed class ServiceRegistry
     // Generated factory
     //--------------------------------------------------------------------------------
 
+    private ServiceAccessor CreateFinalAccessor(Type serviceType, Type implType, ConstructorInfo constructor, ParameterPlan[] plans, object? serviceKey, ResultCache cache, int slot, bool trackDisposable)
+    {
+        var accessor = CreateFinalAccessor(implType, constructor, plans, serviceKey, cache, slot, trackDisposable);
+        if (validateOnBuild || (scopeValidator is not null))
+        {
+            var properties = BuildPropertyInjections(implType);
+            scopeValidator?.Add(accessor, serviceType, plans.Concat(properties.Select(static x => x.Plan)).Select(static x => x.Accessor).OfType<ServiceAccessor>());
+        }
+
+        return accessor;
+    }
+
     private ServiceAccessor CreateFinalAccessor(Type implType, ConstructorInfo constructor, ParameterPlan[] plans, object? serviceKey, ResultCache cache, int slot, bool trackDisposable)
     {
         var track = trackDisposable && IsDisposableType(implType);
@@ -690,18 +753,18 @@ internal sealed class ServiceRegistry
             if (GeneratedFactoryRegistry.TryGet(implType, out var generated) &&
                 ConstructorMatches(constructor, generated.ConstructorParameterTypes) &&
                 IsAllPlansAreServices(plans) &&
-                InlinedDependenciesMatch(generated.InlinedDependencies))
+                InlinedDependenciesMatch(generated.InlinedDependencies, generated.Factory))
             {
-                if (generated.DependencyFactory is null)
+                if (generated.Dependencies is null)
                 {
                     // Factory
-                    return new FactoryAccessor(generated.Factory!, cache, slot, track);
+                    return new FactoryAccessor(Unsafe.As<Func<IServiceProvider, object>>(generated.Factory), cache, slot, track);
                 }
 
                 if (TryResolveDependencies(generated.Dependencies, out var dependencyAccessors, out var dependencyHandles))
                 {
                     // Dependency factory
-                    return new DependencyFactoryAccessor(generated.DependencyFactory, dependencyAccessors, dependencyHandles, cache, slot, track);
+                    return new DependencyFactoryAccessor(Unsafe.As<Func<IServiceProvider, object?[], object>>(generated.Factory), dependencyAccessors, dependencyHandles, cache, slot, track);
                 }
             }
         }
@@ -710,7 +773,7 @@ internal sealed class ServiceRegistry
             if (GeneratedFactoryRegistry.TryGetKeyed(implType, out var generatedKeyed) &&
                 ConstructorMatches(constructor, generatedKeyed.ConstructorParameterTypes) &&
                 IsAllPlansAreServicesOrServiceKey(plans) &&
-                InlinedDependenciesMatch(generatedKeyed.InlinedDependencies))
+                InlinedDependenciesMatch(generatedKeyed.InlinedDependencies, (Delegate?)generatedKeyed.Factory ?? generatedKeyed.KeyedDependencyFactory!))
             {
                 if (generatedKeyed.KeyedDependencyFactory is null)
                 {
@@ -765,13 +828,14 @@ internal sealed class ServiceRegistry
     // ReSharper restore ParameterTypeCanBeEnumerable.Local
 
     // ReSharper disable ParameterTypeCanBeEnumerable.Local
-    private bool InlinedDependenciesMatch(InlinedDependency[] dependencies)
+    private bool InlinedDependenciesMatch(InlinedDependency[] dependencies, Delegate factory)
     {
         foreach (var dependency in dependencies)
         {
             var accessor = GetEntry(new ServiceIdentifier(dependency.ServiceType, null));
             if (!GeneratedFactoryRegistry.TryGet(dependency.ImplementationType, out var entry) ||
-                !UsesGeneratedFactory(accessor, entry, ResultCache.None))
+                !UsesGeneratedFactory(accessor, entry, ResultCache.None) ||
+                ((entry.Overridden is not null) && !OverriddenFactoryMatches(entry, factory)))
             {
                 return false;
             }
@@ -780,6 +844,25 @@ internal sealed class ServiceRegistry
         return true;
     }
     // ReSharper restore ParameterTypeCanBeEnumerable.Local
+
+    private bool OverriddenFactoryMatches(GeneratedFactoryRegistry.Entry entry, Delegate factory)
+    {
+        var assembly = factory.Target?.GetType().Assembly;
+        if (assembly is null)
+        {
+            return false;
+        }
+
+        for (var current = entry; current is not null; current = current.Overridden)
+        {
+            if (current.Factory.Target?.GetType().Assembly == assembly)
+            {
+                return ReferenceEquals(current, entry) || InlinedDependenciesMatch(current.InlinedDependencies, factory);
+            }
+        }
+
+        return false;
+    }
 
     private bool TryResolveDependencies(DependencyPlan[] dependencies, out ServiceAccessor[] accessors, out DependencyAccessor?[] handles)
     {
@@ -822,7 +905,7 @@ internal sealed class ServiceRegistry
         return accessor switch
         {
             FactoryAccessor factory when factory.Cache == requiredCache => ReferenceEquals(factory.Factory, entry.Factory),
-            DependencyFactoryAccessor withDependencies when withDependencies.Cache == requiredCache => ReferenceEquals(withDependencies.Factory, entry.DependencyFactory),
+            DependencyFactoryAccessor withDependencies when withDependencies.Cache == requiredCache => ReferenceEquals(withDependencies.Factory, entry.Factory),
             _ => false
         };
     }
@@ -907,7 +990,7 @@ internal sealed class ServiceRegistry
             {
                 if (serviceKey is not null)
                 {
-                    if (!parameter.ParameterType.IsInstanceOfType(serviceKey))
+                    if ((parameter.ParameterType != serviceKey.GetType()) && (parameter.ParameterType != typeof(object)) && !ReferenceEquals(serviceKey, KeyedService.AnyKey))
                     {
                         throw new InvalidOperationException($"The type of the key '{serviceKey.GetType()}' used for lookup doesn't match the type '{parameter.ParameterType}' in the constructor parameter with the ServiceKey attribute.");
                     }
@@ -965,8 +1048,9 @@ internal sealed class ServiceRegistry
     // IEnumerable<T>
     //--------------------------------------------------------------------------------
 
-    private ServiceAccessor CreateEnumerableAccessor(Type elementType, object? key)
+    private ServiceAccessor CreateEnumerableAccessor(Type serviceType, object? key)
     {
+        var elementType = serviceType.GenericTypeArguments[0];
         var items = new List<ServiceAccessor>();
 
         if (ReferenceEquals(key, KeyedService.AnyKey))
@@ -1022,18 +1106,23 @@ internal sealed class ServiceRegistry
         if ((key is null) &&
             (cache == ResultCache.None) &&
             GeneratedFactoryRegistry.TryGetEnumerable(elementType, out var generatedEnumerable) &&
-            IsEnumerableElementsMatch(items, generatedEnumerable.ElementImplementationTypes))
+            IsEnumerableElementsMatch(items, generatedEnumerable))
         {
             // Factory
-            return new FactoryAccessor(generatedEnumerable.Factory, ResultCache.None, -1, trackDisposable: false);
+            var factoryAccessor = new FactoryAccessor(generatedEnumerable.Factory, ResultCache.None, -1, trackDisposable: false);
+            scopeValidator?.Add(factoryAccessor, serviceType, items);
+            return factoryAccessor;
         }
 
         // Enumerable
-        return new EnumerableAccessor(elementType, items, cache, cache == ResultCache.Scoped ? NextSlot() : -1);
+        var accessor = new EnumerableAccessor(elementType, items, cache, cache == ResultCache.Scoped ? NextSlot() : -1);
+        scopeValidator?.Add(accessor, serviceType, items);
+        return accessor;
     }
 
-    private static bool IsEnumerableElementsMatch(List<ServiceAccessor> items, Type[] expected)
+    private bool IsEnumerableElementsMatch(List<ServiceAccessor> items, GeneratedFactoryRegistry.EnumerableEntry enumerable)
     {
+        var expected = enumerable.ElementImplementationTypes;
         if (items.Count != expected.Length)
         {
             return false;
@@ -1041,7 +1130,9 @@ internal sealed class ServiceRegistry
 
         for (var i = 0; i < expected.Length; i++)
         {
-            if (!GeneratedFactoryRegistry.TryGet(expected[i], out var entry) || !UsesGeneratedFactory(items[i], entry, ResultCache.None))
+            if (!GeneratedFactoryRegistry.TryGet(expected[i], out var entry) ||
+                !UsesGeneratedFactory(items[i], entry, ResultCache.None) ||
+                ((entry.Overridden is not null) && !OverriddenFactoryMatches(entry, enumerable.Factory)))
             {
                 return false;
             }
@@ -1054,7 +1145,7 @@ internal sealed class ServiceRegistry
     {
         if (ReferenceEquals(descriptor.ServiceType, elementType))
         {
-            var accessor = TryRealizeDescriptor(descriptor, elementType, requestedKey);
+            var accessor = TryRealizeDescriptor(descriptor, elementType, requestedKey, throwOnConstraintViolation: false);
             if (accessor is not null)
             {
                 items.Add(accessor);
@@ -1062,7 +1153,7 @@ internal sealed class ServiceRegistry
         }
         else if (elementType.IsConstructedGenericType && ReferenceEquals(descriptor.ServiceType, elementType.GetGenericTypeDefinition()))
         {
-            var accessor = TryRealizeDescriptor(descriptor, elementType, requestedKey);
+            var accessor = TryRealizeDescriptor(descriptor, elementType, requestedKey, throwOnConstraintViolation: false);
             if (accessor is not null)
             {
                 items.Add(accessor);
@@ -1086,7 +1177,8 @@ internal sealed class ServiceRegistry
             ((serviceType == typeof(IServiceProvider)) ||
              (serviceType == typeof(IServiceScopeFactory)) ||
              (serviceType == typeof(IServiceProviderIsService)) ||
-             (serviceType == typeof(IServiceProviderIsKeyedService))))
+             (serviceType == typeof(IServiceProviderIsKeyedService)) ||
+             (serviceType == typeof(ITypeActivator))))
         {
             return true;
         }

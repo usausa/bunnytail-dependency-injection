@@ -7,7 +7,8 @@ internal sealed record CollectedTargetModel(
     string ServiceType,
     string? ServiceTypeName,
     string? Lifetime,
-    int Kind,
+    byte Kind,
     EquatableArray<ReflectedMemberModel> ReflectedMembers,
     string FilePath,
-    int SpanStart);
+    int SpanStart,
+    bool IsTryAdd = false);

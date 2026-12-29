@@ -1016,6 +1016,39 @@ public sealed class DiagnosticTests
     }
 
     [Fact]
+    public void Btdi0301ContainsOnlyTypesOfCycle()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            [Singleton]
+            public sealed class Root(Leaf leaf);
+
+            [Singleton]
+            public sealed class Leaf;
+
+            [Singleton]
+            public sealed class First(OtherLeaf leaf, Second second);
+
+            [Singleton]
+            public sealed class Second(First first);
+
+            [Singleton]
+            public sealed class OtherLeaf;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        var diagnostic = Assert.Single(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+        Assert.Contains("chain=[Demo.First -> Demo.Second -> Demo.First]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Btdi0301TransientCycleDoesNotBreakInlineExpansionEmitsDiagnostic()
     {
         // Arrange
@@ -1077,6 +1110,137 @@ public sealed class DiagnosticTests
         // Assert
         Assert.Equal("BTDI0301", Assert.Single(result.Problems).Id);
     }
+
+    [Theory]
+    [InlineData("services.AddTransient<IFoo, Foo>(); services.AddTransient<IBar, Bar>(); services.TryAddTransient<IFoo, DefaultFoo>();")]
+    [InlineData("services.TryAddTransient<IFoo, Foo>(); services.AddTransient<IBar, Bar>(); services.TryAddTransient<IFoo, DefaultFoo>();")]
+    [InlineData("services.AddTransient<IFoo, Foo>(); services.AddTransient<IBar, Bar>(); services.TryAdd(ServiceDescriptor.Transient<IFoo, DefaultFoo>());")]
+    [InlineData("services.AddTransient<IFoo>(static _ => new Foo()); services.AddTransient<IBar, Bar>(); services.TryAddTransient<IFoo, DefaultFoo>();")]
+    [InlineData("services.AddTransient<IBaz, Baz>(); services.AddTransient<IBar, BazBar>(); services.TryAddTransient<IBaz, DefaultBaz>();")]
+    [InlineData("services.AddTransient<IBar, Bar>(); services.TryAddKeyedTransient<IFoo, DefaultFoo>(\"key\");")]
+    [InlineData("services.AddTransient<IBar, Bar>(); services.AddTransient<DefaultFoo>(); services.TryAddKeyedTransient<IFoo, DefaultFoo>(\"key\");")]
+    [InlineData("services.AddTransient<IFoo, DefaultFoo>(); services.AddTransient<IBar, Bar>(); services.Replace(ServiceDescriptor.Transient<IFoo, Foo>());")]
+    [InlineData("services.AddTransient<IFoo, DefaultFoo>(); services.AddTransient<IBar, Bar>(); services.Replace(ServiceDescriptor.Transient<IFoo>(static _ => new Foo()));")]
+    [InlineData("services.AddTransient<IFoo, DefaultFoo>(); services.AddTransient<IBar, Bar>(); services.Replace(new(typeof(IFoo), typeof(Foo), ServiceLifetime.Transient));")]
+    [InlineData("services.AddTransient<IFoo, DefaultFoo>().AddTransient<IBar, Bar>().AddTransient<IFoo, Foo>();")]
+    [InlineData("services.AddTransient<IBar, Bar>(); services.AddTransient<IFoo, DefaultFoo>().AddTransient<IFoo, Foo>();")]
+    public void Btdi0301RegistrationThatIsNotUsedEmitsNoDiagnostic(string registration)
+    {
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(CreateCycleSource(registration));
+
+        // Assert
+        Assert.Empty(problems);
+    }
+
+    [Theory]
+    [InlineData("services.AddTransient<IBar, Bar>(); services.TryAddTransient<IFoo, DefaultFoo>();")]
+    [InlineData("services.AddTransient<IBar, Bar>(); services.TryAdd(ServiceDescriptor.Transient<IFoo, DefaultFoo>());")]
+    [InlineData("services.TryAddTransient<IFoo, DefaultFoo>(); services.TryAddTransient<IFoo, Foo>(); services.AddTransient<IBar, Bar>();")]
+    [InlineData("services.AddTransient<IFoo, Foo>(); services.AddTransient<IBar, Bar>(); services.AddTransient<IFoo, DefaultFoo>();")]
+    [InlineData("services.AddTransient<IFoo, Foo>(); services.AddTransient<IBar, Bar>(); services.TryAddEnumerable(ServiceDescriptor.Transient<IFoo, DefaultFoo>());")]
+    [InlineData("services.AddTransient<IFoo, Foo>().AddTransient<IBar, Bar>().AddTransient<IFoo, DefaultFoo>();")]
+    [InlineData("services.AddTransient<IFoo, Foo>().AddTransient<IBar, Bar>(); services.AddTransient<IFoo, DefaultFoo>();")]
+    public void Btdi0301RegistrationThatIsUsedEmitsWarning(string registration)
+    {
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(CreateCycleSource(registration));
+
+        // Assert
+        var diagnostic = Assert.Single(result.Diagnostics(["BTDI"]));
+        Assert.Equal("BTDI0301", diagnostic.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity);
+        Assert.Empty(diagnostic.Descriptor.CustomTags);
+    }
+
+    [Theory]
+    [InlineData("T : Missing<T>", "CS0246")]
+    [InlineData("T : System.Collections.Missing<T>.Inner<T>", "CS0234")]
+    [InlineData("T : IKnown<Missing<T>>", "CS0246")]
+    [InlineData("T : IKnown<Missing>", "CS0246")]
+    [InlineData("T : IKnown<Missing<T>[]>", "CS0246")]
+    [InlineData("T : IKnown<(Missing<T>, T)>", "CS0246")]
+    public void ConstraintOfMissingTypeDoesNotStopGeneration(string constraint, string expected)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IKnown<T>;
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>
+                where {{constraint}};
+
+            [Singleton]
+            public sealed class Component(IRepository<string> repository);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Contains(result.Problems, x => x.Id == expected);
+        Assert.DoesNotContain(result.Problems, static x => x.Id == "CS8785");
+        Assert.Contains("new global::Demo.Component(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    private static string CreateCycleSource(string registration) =>
+        $$"""
+        using BunnyTail.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection.Extensions;
+
+        namespace Demo;
+
+        public interface IFoo;
+
+        public interface IBar;
+
+        public interface IBaz;
+
+        public sealed class Foo : IFoo;
+
+        public sealed class DefaultFoo(IBar bar) : IFoo
+        {
+            public IBar Bar { get; } = bar;
+        }
+
+        public sealed class Bar(IFoo foo) : IBar
+        {
+            public IFoo Foo { get; } = foo;
+        }
+
+        [Transient(As = typeof(IBaz))]
+        public sealed class Baz : IBaz;
+
+        public sealed class DefaultBaz(IBar bar) : IBaz
+        {
+            public IBar Bar { get; } = bar;
+        }
+
+        public sealed class BazBar(IBaz baz) : IBar
+        {
+            public IBaz Baz { get; } = baz;
+        }
+
+        public static class Registrations
+        {
+            public static void Register(IServiceCollection services)
+            {
+                {{registration}}
+            }
+        }
+        """;
 
     [Fact]
     public void Btdi0302UnresolvedDependencyEmitsDiagnostic()
@@ -1213,6 +1377,41 @@ public sealed class DiagnosticTests
 
         // Assert
         Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
+    }
+
+    [Theory]
+    [InlineData("services.Add(new(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
+    [InlineData("services.TryAdd(new ServiceDescriptor(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
+    [InlineData("services.TryAddEnumerable(new ServiceDescriptor(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
+    [InlineData("services.Add(new(typeof(IService), new Service()));")]
+    [InlineData("services.Add(new(typeof(IService), static _ => new Service(), ServiceLifetime.Singleton));")]
+    public void Btdi0302DescriptorRegistrationEmitsNoDiagnostic(string registration)
+    {
+        var problems = GeneratorTestHelper.GetProblemIds(
+            $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public sealed class Service : IService;
+
+            [Singleton]
+            public sealed class Component(IService service);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    {{registration}}
+                }
+            }
+            """);
+
+        Assert.Empty(problems);
     }
 
     [Theory]
@@ -1496,6 +1695,97 @@ public sealed class DiagnosticTests
         Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0303");
     }
 
+    [Theory]
+    [InlineData("services.AddSingleton<Target>(); services.TryAddScoped<Target>();", false)]
+    [InlineData("services.TryAddScoped<Target>(); services.AddSingleton<Target>();", false)]
+    [InlineData("services.AddScoped<Target>(); services.TryAddSingleton<Target>();", true)]
+    [InlineData("services.TryAddScoped<Target>();", true)]
+    [InlineData("services.AddScoped<Target>(); services.Replace(ServiceDescriptor.Singleton<Target, Target>());", false)]
+    [InlineData("services.AddSingleton<Target>(); services.Replace(ServiceDescriptor.Scoped<Target, Target>());", true)]
+    [InlineData("services.Replace(ServiceDescriptor.Singleton<Target, Target>());", false)]
+    public void Btdi0303LifetimeOfUsedRegistrationIsUsed(string registration, bool isReported)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+
+            namespace Demo;
+
+            public sealed class Target;
+
+            [Singleton]
+            public sealed class Component(Target target)
+            {
+                public Target Target { get; } = target;
+            }
+
+            public static class Registrations
+            {
+                public static void Register(IServiceCollection services)
+                {
+                    {{registration}}
+                }
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Equal(isReported ? ["BTDI0303"] : [], problems);
+    }
+
+    [Theory]
+    [InlineData("WithInterfaces = true", "services.AddClock().Replace(ServiceDescriptor.Singleton<IClock, FakeClock>());", false)]
+    [InlineData("As = typeof(IClock)", "services.AddClock().Replace(ServiceDescriptor.Singleton<IClock, FakeClock>());", false)]
+    [InlineData("As = typeof(IClock)", "services.AddClock(); services.Replace(new(typeof(IClock), typeof(FakeClock), ServiceLifetime.Singleton));", false)]
+    [InlineData("WithInterfaces = true", "services.AddClock().Replace(ServiceDescriptor.Scoped<IClock, FakeClock>());", true)]
+    [InlineData("As = typeof(IClock)", "services.AddClock().Replace(ServiceDescriptor.Singleton<IOther, Other>());", true)]
+    [InlineData("As = typeof(IClock)", "services.AddClock();", true)]
+    public void Btdi0303ReplacedConventionRegistrationIsNotUsed(string option, string registration, bool isReported)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+
+            namespace Demo;
+
+            public interface IOther;
+
+            public sealed class Other : IOther;
+
+            public interface IClock;
+
+            public sealed class SystemClock : IClock;
+
+            public sealed class FakeClock : IClock;
+
+            [Singleton]
+            public sealed class Component(IClock clock);
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Scoped, "^SystemClock$", {{option}})]
+                public static partial IServiceCollection AddClock(this IServiceCollection services);
+
+                public static void Register(IServiceCollection services)
+                {
+                    {{registration}}
+                }
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Equal(isReported ? ["BTDI0303"] : [], problems);
+    }
+
     [Fact]
     public void Btdi0303KeyedRegistrationEmitsNoDiagnostic()
     {
@@ -1612,6 +1902,88 @@ public sealed class DiagnosticTests
         var diagnostics = result.Diagnostics(["BTDI"]).Where(static x => x.Id == "BTDI0401").ToArray();
         Assert.Single(diagnostics);
         Assert.Contains("Repository<int>", diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Equal("IRepository<int> intRepository", source.Substring(diagnostics[0].Location.SourceSpan.Start, diagnostics[0].Location.SourceSpan.Length));
+    }
+
+    [Theory]
+    [InlineData("public struct Arg { public required int X { get; set; } }", "new()", true)]
+    [InlineData("public struct Arg { public string S; }", "unmanaged", true)]
+    [InlineData("public struct Arg : IMark { public required int X { get; set; } }", "IMark, new()", true)]
+    [InlineData("public struct Arg { public required int X { get; set; } }", "IMark, new()", false)]
+    [InlineData("public struct Arg { public string S; }", "unmanaged, IMark", false)]
+    [InlineData("public class Arg { public required int X { get; set; } }", "new()", false)]
+    [InlineData("public struct Arg { public int X { get; set; } }", "new()", false)]
+    [InlineData("public struct Arg;", "class", false)]
+    public void Btdi0401ValueTypeThatOnlyRuntimeAcceptsEmitsDiagnostic(string declaration, string constraint, bool isReported)
+    {
+        var problems = GeneratorTestHelper.GetProblemIds(
+            $$"""
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IMark;
+
+            {{declaration}}
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>
+                where T : {{constraint}};
+
+            public sealed class Consumer(IRepository<Arg> repository);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+                    services.AddTransient<Consumer>();
+                }
+            }
+            """);
+
+        Assert.Equal(isReported ? ["BTDI0401"] : [], problems);
+    }
+
+    [Theory]
+    [InlineData("public struct Arg;", "BTDI0401")]
+    [InlineData("public class Arg;")]
+    public void Btdi0401ConstraintOfUnreferencedAssemblyEmitsDiagnosticForValueType(string declaration, params string[] expected)
+    {
+        // Arrange
+        var missing = new GeneratorTestRunner()
+            .WithAssemblyName("Missing")
+            .Run("namespace Missing; public interface IMark;");
+        var library = new GeneratorTestRunner()
+            .WithAssemblyName("Library")
+            .WithReference(missing.CreateReference())
+            .Run("namespace Library; public interface IRepository<T>; public sealed class Repository<T> : IRepository<T> where T : Missing.IMark;");
+        var source = $$"""
+            using Library;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            {{declaration}}
+
+            public sealed class Consumer(IRepository<Arg> repository);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+                    services.AddTransient<Consumer>();
+                }
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithReference(library.CreateReference()).GetProblems(source);
+
+        // Assert
+        Assert.Equal(expected, problems.Select(static x => x.Id));
     }
 
     [Theory]

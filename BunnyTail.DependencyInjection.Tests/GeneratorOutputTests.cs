@@ -421,6 +421,199 @@ public sealed class GeneratorOutputTests
         Assert.Equal(expected, SelectForwardings(libraryResult.AllGeneratedText));
     }
 
+    [Fact]
+    public void ChainedRegistrationsAreReadInOrder()
+    {
+        // Arrange
+        const string source = """
+            using System.Collections.Generic;
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IItem;
+
+            public sealed class First : IItem;
+
+            public sealed class Second : IItem;
+
+            public sealed class Third : IItem;
+
+            public sealed class Fourth : IItem;
+
+            public interface IStore<T>;
+
+            public sealed class DefaultStore<T> : IStore<T>;
+
+            public sealed class Store<T> : IStore<T>;
+
+            public sealed class Consumer(IEnumerable<IItem> items, IStore<string> store)
+            {
+                public IEnumerable<IItem> Items { get; } = items;
+
+                public IStore<string> Store { get; } = store;
+            }
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    services.AddTransient<IItem, First>();
+                    services.AddTransient<IItem, Second>().AddTransient<IItem, Third>().AddTransient<Consumer>();
+                    services.AddTransient<IItem, Fourth>().AddTransient(typeof(IStore<>), typeof(DefaultStore<>)).AddTransient(typeof(IStore<>), typeof(Store<>));
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        var generated = result.GeneratedSource("GeneratedComponents.g.cs");
+        Assert.Contains("[typeof(global::Demo.First), typeof(global::Demo.Second), typeof(global::Demo.Third), typeof(global::Demo.Fourth)]", generated, StringComparison.Ordinal);
+        Assert.Contains("new global::Demo.Store<string>()", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain("new global::Demo.DefaultStore<string>()", generated, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("services.AddTransient(typeof(IStore<>), typeof(Store<>)); services.TryAddTransient(typeof(IStore<>), typeof(OtherStore<>));")]
+    [InlineData("services.TryAddTransient(typeof(IStore<>), typeof(OtherStore<>)); services.AddTransient(typeof(IStore<>), typeof(Store<>));")]
+    [InlineData("services.TryAddTransient(typeof(IStore<>), typeof(Store<>)); services.TryAddTransient(typeof(IStore<>), typeof(OtherStore<>));")]
+    [InlineData("services.AddTransient(typeof(IStore<>), typeof(OtherStore<>)); services.TryAddTransient(typeof(IStore<>), typeof(OtherStore<>)); services.AddTransient(typeof(IStore<>), typeof(Store<>));")]
+    [InlineData("services.AddTransient(typeof(IStore<>), typeof(OtherStore<>)).AddTransient(typeof(IStore<>), typeof(Store<>)).TryAddTransient(typeof(IStore<>), typeof(OtherStore<>));")]
+    public void TryAddOfOpenGenericDoesNotReplaceRegistration(string registrations)
+    {
+        // Arrange
+        var source = $$"""
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+
+            namespace Demo;
+
+            public interface IStore<T>;
+
+            public sealed class Store<T> : IStore<T>;
+
+            public sealed class OtherStore<T> : IStore<T>;
+
+            public sealed class Consumer(IStore<string> store)
+            {
+                public IStore<string> Store { get; } = store;
+            }
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    {{registrations}}
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        var generated = result.GeneratedSource("GeneratedComponents.g.cs");
+        Assert.Contains("new global::Demo.Store<string>()", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain("new global::Demo.OtherStore<string>()", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RegistrationsAtSamePositionOfTwoFilesAreReadInFileOrder()
+    {
+        // Arrange
+        const string declarations = """
+
+            public interface IItem;
+
+            public sealed class Item1 : IItem;
+
+            public sealed class Item2 : IItem;
+
+            public interface IStore<T>;
+
+            public sealed class Store1<T> : IStore<T>;
+
+            public sealed class Store2<T> : IStore<T>;
+
+            public sealed class Consumer(IStore<string> store)
+            {
+                public IStore<string> Store { get; } = store;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.RunIncremental(CreateSetupSource("2") + declarations, CreateSetupSource("1"));
+
+        // Assert
+        Assert.Contains("[typeof(global::Demo.Item1), typeof(global::Demo.Item2)]", result.SecondGeneratedText, StringComparison.Ordinal);
+        Assert.Contains("new global::Demo.Store2<string>()", result.SecondGeneratedText, StringComparison.Ordinal);
+    }
+
+    private static string CreateSetupSource(string suffix) =>
+        $$"""
+        using BunnyTail.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection;
+
+        namespace Demo;
+
+        public static class Setup{{suffix}}
+        {
+            public static void Configure(IServiceCollection services)
+            {
+                services.AddTransient<IItem, Item{{suffix}}>();
+                services.AddTransient(typeof(IStore<>), typeof(Store{{suffix}}<>));
+            }
+        }
+        """;
+
+    [Fact]
+    public void ReplaceDoesNotChangeGeneratedFactories()
+    {
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(CreateReplaceSource(string.Empty));
+        var replaced = GeneratorTestHelper.CreateRunner().Run(CreateReplaceSource("services.Replace(ServiceDescriptor.Transient<IFoo, OtherFoo>());"));
+
+        // Assert
+        Assert.Empty(replaced.Problems);
+        Assert.Contains("new global::Demo.Foo()", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.Equal(result.AllGeneratedText, replaced.AllGeneratedText);
+    }
+
+    private static string CreateReplaceSource(string registration) =>
+        $$"""
+        using BunnyTail.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection;
+        using Microsoft.Extensions.DependencyInjection.Extensions;
+
+        namespace Demo;
+
+        public interface IFoo;
+
+        public sealed class Foo : IFoo;
+
+        public sealed class OtherFoo : IFoo;
+
+        public sealed class Consumer(IFoo foo)
+        {
+            public IFoo Foo { get; } = foo;
+        }
+
+        public static class Setup
+        {
+            public static void Configure(IServiceCollection services)
+            {
+                services.AddTransient<IFoo, Foo>();
+                services.AddTransient<Consumer>();
+                {{registration}}
+            }
+        }
+        """;
+
     private static IEnumerable<string> SelectForwardings(string generated) =>
         generated
             .Split("ForwardingServiceDescriptor(typeof(")
@@ -794,7 +987,7 @@ public sealed class GeneratorOutputTests
     private static IEnumerable<string> SelectRegistrations(string generated) =>
         Regex.Matches(
                 generated.Replace("global::Demo.", string.Empty, StringComparison.Ordinal),
-                @"ServiceCollectionServiceExtensions\.Add(\w+<.+>)\(services\);|ForwardingServiceDescriptor\(typeof\((.+)\), static .+\.GetRequiredService<(.+)>\(\), .+\.(\w+), typeof\(\3\)\)\);")
+                @"ServiceCollectionServiceExtensions\.Add(\w+<.+>)\(services\);|ForwardingServiceDescriptor\(typeof\((.+)\), static .+\.Resolve\(provider, typeof\((.+)\)\), .+\.(\w+), typeof\(\3\)\)\);")
             .Select(static x => x.Groups[1].Success ? x.Groups[1].Value : $"{x.Groups[4].Value}<{x.Groups[2].Value}> -> {x.Groups[3].Value}");
 
     [Fact]
@@ -1139,7 +1332,7 @@ public sealed class GeneratorOutputTests
         var generated = result.GeneratedSource("GeneratedComponents.g.cs");
 
         Assert.Contains("GeneratedFactoryRegistry.Register(", generated, StringComparison.Ordinal);
-        Assert.Contains("Right = scope.GetRequiredKeyedService<global::Demo.ILeaf>(\"right\"),", generated, StringComparison.Ordinal);
+        Assert.Contains("Right = scope.ResolveKeyedService<global::Demo.ILeaf>(\"right\"),", generated, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1176,7 +1369,7 @@ public sealed class GeneratorOutputTests
         var generated = result.GeneratedSource("GeneratedComponents.g.cs");
 
         Assert.Contains("RegisterKeyed(", generated, StringComparison.Ordinal);
-        Assert.Contains("Leaf = scope.GetRequiredKeyedService<global::Demo.ILeaf>(\"right\"),", generated, StringComparison.Ordinal);
+        Assert.Contains("Leaf = scope.ResolveKeyedService<global::Demo.ILeaf>(\"right\"),", generated, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -1223,7 +1416,7 @@ public sealed class GeneratorOutputTests
         Assert.Empty(result.Problems);
         Assert.Contains($"AddKeyedSingleton<global::Demo.Leaf>(services, {expected});", generated, StringComparison.Ordinal);
         Assert.Contains($"ForwardingServiceDescriptor(typeof(global::Demo.ILeaf), {expected}, ", generated, StringComparison.Ordinal);
-        Assert.Equal(2, Regex.Count(generated, Regex.Escape($"scope.GetRequiredKeyedService<global::Demo.ILeaf>({expected})")));
+        Assert.Equal(2, Regex.Count(generated, Regex.Escape($"scope.ResolveKeyedService<global::Demo.ILeaf>({expected})")));
         Assert.DoesNotContain("GetCustomAttributes", generated, StringComparison.Ordinal);
     }
 
@@ -2202,7 +2395,7 @@ public sealed class GeneratorOutputTests
             """
             // <auto-generated />
             #nullable enable
-            #pragma warning disable CS0612, CS0618
+            #pragma warning disable CS0612, CS0618, CS8631, CS8634, CS8714
 
             using global::System;
             using global::BunnyTail.DependencyInjection;

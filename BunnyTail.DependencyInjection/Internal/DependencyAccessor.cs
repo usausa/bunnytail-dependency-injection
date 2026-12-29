@@ -23,13 +23,14 @@ public sealed class DependencyAccessor
     public T GetValue<T>(ServiceProviderScope scope)
         where T : class
     {
-        var value = accessor.GetValue(scope);
-        if (value is null)
-        {
-            ThrowNoService(serviceType);
-        }
+        return Unsafe.As<T>(accessor.GetValue(scope))!;
+    }
 
-        return Unsafe.As<T>(value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T Unbox<T>(ServiceProviderScope scope)
+    {
+        var value = accessor.GetValue(scope);
+        return value is null ? default! : (T)value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

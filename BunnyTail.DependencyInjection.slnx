@@ -33,6 +33,7 @@
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="BunnyTail.DependencyInjection.AotTests/BunnyTail.DependencyInjection.AotTests.csproj" />
+    <Project Path="BunnyTail.DependencyInjection.CompatibilityTest.Generated/BunnyTail.DependencyInjection.CompatibilityTest.Generated.csproj" />
     <Project Path="BunnyTail.DependencyInjection.CompatibilityTest/BunnyTail.DependencyInjection.CompatibilityTest.csproj" />
     <Project Path="BunnyTail.DependencyInjection.Tests/BunnyTail.DependencyInjection.Tests.csproj" />
   </Folder>

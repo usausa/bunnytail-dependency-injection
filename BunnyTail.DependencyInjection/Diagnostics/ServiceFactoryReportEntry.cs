@@ -53,6 +53,18 @@ public sealed class ServiceFactoryReportEntry
             return false;
         }
 
+        try
+        {
+            return IsConstructorGeneratable(type, runtimeConstructor);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsConstructorGeneratable([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] Type type, ConstructorInfo? runtimeConstructor)
+    {
         var constructor = SelectConstructor(type);
         if ((constructor is null) ||
             ((runtimeConstructor is not null) && (runtimeConstructor != constructor)) ||

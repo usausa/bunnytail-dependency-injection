@@ -163,9 +163,8 @@ internal static class Diagnostics
         title: "Circular dependency",
         messageFormat: "Dependency chain forms a cycle. chain=[{0}]",
         category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        customTags: DiagnosticTags.NotSuppressible);
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
 
     public static DiagnosticDescriptor UnresolvedDependency { get; } = new(
         id: "BTDI0302",

@@ -197,6 +197,38 @@ using (var provider = preservedServices.BuildGeneratedServiceProvider())
     Assert(ReferenceEquals(hidden.Injected, hidden.Constructed), "hidden key inject property");
 }
 
+var validatedServices = new ServiceCollection()
+    .AddGeneratedComponents()
+    .AddTransient<AotReplaceable>()
+    .AddTransient(typeof(IAotGeneric<>), typeof(AotGeneric<>))
+    .AddTransient<IAotNull>(static _ => null!)
+    .AddTransient<AotNullConsumer>()
+    .AddTransient<AotScopedConsumer>();
+using (var provider = validatedServices.BuildGeneratedServiceProvider(static o =>
+{
+    o.ValidateScopes = true;
+    o.ValidateOnBuild = true;
+}))
+{
+    Assert(ReferenceEquals(provider.GetRequiredService<AotTransient>().Prop, provider.GetRequiredService<AotPropDependency>()), "validated inject property");
+    Assert(provider.GetRequiredService<AotNullConsumer>() is { Constructed: null, Injected: null }, "null from factory");
+
+    var thrown = false;
+    try
+    {
+        _ = provider.GetRequiredService<AotScopedConsumer>();
+    }
+    catch (InvalidOperationException)
+    {
+        thrown = true;
+    }
+
+    Assert(thrown, "scoped service from root provider");
+
+    using var scope = provider.CreateScope();
+    Assert(ReferenceEquals(scope.ServiceProvider.GetRequiredService<AotScopedConsumer>().Scoped, scope.ServiceProvider.GetRequiredService<IAotScoped>()), "scoped service from scope");
+}
+
 Console.WriteLine(failures == 0 ? "ALL OK" : $"FAILED: {failures}");
 return failures == 0 ? 0 : 1;
 
@@ -209,6 +241,21 @@ namespace BunnyTail.DependencyInjection.AotTests
     public interface IAotKeyedForward;
 
     public interface IAotMulti;
+
+    public interface IAotNull;
+
+    public sealed class AotNullConsumer(IAotNull? constructed)
+    {
+        public IAotNull? Constructed { get; } = constructed;
+
+        [Inject]
+        public IAotNull? Injected { get; set; }
+    }
+
+    public sealed class AotScopedConsumer(IAotScoped scoped)
+    {
+        public IAotScoped Scoped { get; } = scoped;
+    }
 
     [Singleton]
     public sealed class AotSingleton;

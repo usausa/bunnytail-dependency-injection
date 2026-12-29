@@ -32,6 +32,13 @@ public sealed class GeneratedRegistryTests
         public bool CreatedByGeneratedFactory { get; init; }
     }
 
+    public sealed class OverriddenDependencyComponent;
+
+    public sealed class OverriddenRootComponent
+    {
+        public bool CreatedByGeneratedFactory { get; init; }
+    }
+
     static GeneratedRegistryTests()
     {
         // Matching assumption: HookComponent has a parameterless constructor
@@ -63,7 +70,21 @@ public sealed class GeneratedRegistryTests
             Type.EmptyTypes,
             [new InlinedDependency(typeof(InlineDependencyComponent), typeof(InlineDependencyComponent))],
             static _ => new InlineRootComponent { CreatedByGeneratedFactory = true });
+
+        // Overridden by a delegate whose assembly is unknown
+        GeneratedFactoryRegistry.Register(typeof(OverriddenDependencyComponent), Type.EmptyTypes, CreateOverriddenDependency);
+        GeneratedFactoryRegistry.Register(typeof(OverriddenDependencyComponent), Type.EmptyTypes, CreateOverriddenDependency);
+
+        GeneratedFactoryRegistry.Register(
+            typeof(OverriddenRootComponent),
+            Type.EmptyTypes,
+            [new InlinedDependency(typeof(OverriddenDependencyComponent), typeof(OverriddenDependencyComponent))],
+            CreateOverriddenRoot);
     }
+
+    private static object CreateOverriddenDependency(IServiceProvider provider) => new OverriddenDependencyComponent();
+
+    private static object CreateOverriddenRoot(IServiceProvider provider) => new OverriddenRootComponent { CreatedByGeneratedFactory = true };
 
     [Fact]
     public void GeneratedFactoryIsUsedWhenConstructorMatches()
@@ -160,6 +181,22 @@ public sealed class GeneratedRegistryTests
 
         // Act
         var instance = provider.GetRequiredService<InlineRootComponent>();
+
+        // Assert
+        Assert.False(instance.CreatedByGeneratedFactory);
+    }
+
+    [Fact]
+    public void InlinedFactoryFallsBackWhenOverriddenDependencyAssemblyIsUnknown()
+    {
+        // Arrange
+        using var provider = new ServiceCollection()
+            .AddTransient<OverriddenDependencyComponent>()
+            .AddTransient<OverriddenRootComponent>()
+            .BuildGeneratedServiceProvider();
+
+        // Act
+        var instance = provider.GetRequiredService<OverriddenRootComponent>();
 
         // Assert
         Assert.False(instance.CreatedByGeneratedFactory);

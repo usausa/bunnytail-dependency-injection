@@ -36,7 +36,7 @@
 
 | ID | Severity | Description | How to fix |
 |---|---|---|---|
-| BTDI0301 | ❌ Error | Circular dependency between components | Break the cycle reported in `chain` |
+| BTDI0301 | ⚠️ Warning | Circular dependency between components, among the registrations visible at compile time | Break the cycle reported in `chain` |
 | BTDI0302 | ⚠️ Warning | Dependency cannot be resolved from the registrations visible at compile time (factory and instance registrations count, and a parameter with a default value is not reported) | Register the dependency, or bring it into the range covered by the registration pattern |
 | BTDI0303 | ⚠️ Warning | Captive dependency: a singleton depends on a scoped service | Do not take a scoped service as a dependency of a singleton component |
 

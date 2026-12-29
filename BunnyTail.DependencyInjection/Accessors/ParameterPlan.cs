@@ -2,18 +2,18 @@ namespace BunnyTail.DependencyInjection.Accessors;
 
 internal sealed class ParameterPlan
 {
-    private readonly ServiceAccessor? accessor;
-
     private readonly object? constantValue;
 
     private ParameterPlan(ServiceAccessor? accessor, object? constantValue, bool isServiceKey)
     {
-        this.accessor = accessor;
+        Accessor = accessor;
         this.constantValue = constantValue;
         IsServiceKey = isServiceKey;
     }
 
-    public bool IsService => accessor is not null;
+    public ServiceAccessor? Accessor { get; }
+
+    public bool IsService => Accessor is not null;
 
     public bool IsServiceKey { get; }
 
@@ -23,5 +23,5 @@ internal sealed class ParameterPlan
 
     public static ParameterPlan FromServiceKey(object? key) => new(null, key, true);
 
-    public object? Resolve(ServiceProviderScope scope) => accessor is not null ? accessor.GetValue(scope) : constantValue;
+    public object? Resolve(ServiceProviderScope scope) => Accessor is not null ? Accessor.GetValue(scope) : constantValue;
 }

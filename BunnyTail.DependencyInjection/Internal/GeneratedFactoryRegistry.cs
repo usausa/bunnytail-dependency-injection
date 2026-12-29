@@ -18,18 +18,17 @@ public static class GeneratedFactoryRegistry
 
         public readonly InlinedDependency[] InlinedDependencies;
 
-        public readonly DependencyPlan[] Dependencies;
+        public readonly DependencyPlan[]? Dependencies;
 
-        public readonly Func<IServiceProvider, object>? Factory;
+        public readonly Delegate Factory;
 
-        public readonly Func<IServiceProvider, object?[], object>? DependencyFactory;
+        public Entry? Overridden;
 #pragma warning restore SA1401
 
         public Entry(Type[] constructorParameterTypes, InlinedDependency[] inlinedDependencies, Func<IServiceProvider, object> factory)
         {
             ConstructorParameterTypes = constructorParameterTypes;
             InlinedDependencies = inlinedDependencies;
-            Dependencies = [];
             Factory = factory;
         }
 
@@ -38,7 +37,7 @@ public static class GeneratedFactoryRegistry
             ConstructorParameterTypes = constructorParameterTypes;
             InlinedDependencies = inlinedDependencies;
             Dependencies = dependencies;
-            DependencyFactory = dependencyFactory;
+            Factory = dependencyFactory;
         }
     }
 
@@ -105,12 +104,12 @@ public static class GeneratedFactoryRegistry
 
     public static void Register(Type implementationType, Type[] constructorParameterTypes, InlinedDependency[] inlinedDependencies, Func<IServiceProvider, object> factory)
     {
-        Map[implementationType] = new Entry(constructorParameterTypes, inlinedDependencies, factory);
+        Add(implementationType, new Entry(constructorParameterTypes, inlinedDependencies, factory));
     }
 
     public static void Register(Type implementationType, Type[] constructorParameterTypes, InlinedDependency[] inlinedDependencies, DependencyPlan[] dependencies, Func<IServiceProvider, object?[], object> factory)
     {
-        Map[implementationType] = new Entry(constructorParameterTypes, inlinedDependencies, dependencies, factory);
+        Add(implementationType, new Entry(constructorParameterTypes, inlinedDependencies, dependencies, factory));
     }
 
     public static void RegisterKeyed(Type implementationType, Type[] constructorParameterTypes, Func<IServiceProvider, object?, object> factory) =>
@@ -134,6 +133,21 @@ public static class GeneratedFactoryRegistry
     public static void RegisterInitializer(Type implementationType, string postConstructMethodName)
     {
         InitializerMap[implementationType] = postConstructMethodName;
+    }
+
+    private static void Add(Type implementationType, Entry entry)
+    {
+        var existing = Map.GetOrAdd(implementationType, entry);
+        while (!ReferenceEquals(existing, entry))
+        {
+            entry.Overridden = existing;
+            if (Map.TryUpdate(implementationType, entry, existing))
+            {
+                return;
+            }
+
+            existing = Map[implementationType];
+        }
     }
 
     //--------------------------------------------------------------------------------

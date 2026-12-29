@@ -4,6 +4,10 @@ public sealed class GeneratedServiceProviderOptions
 {
     public bool TrackTransientDisposables { get; set; } = true;
 
+    public bool ValidateScopes { get; set; }
+
+    public bool ValidateOnBuild { get; set; }
+
     internal Dictionary<Type, DisposableTracking>? TrackingOverrides { get; private set; }
 
     public GeneratedServiceProviderOptions EnableTracking(Type type) => SetTracking(type, DisposableTracking.Enabled);

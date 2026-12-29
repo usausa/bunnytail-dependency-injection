@@ -1,5 +1,6 @@
 namespace BunnyTail.DependencyInjection;
 
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -90,6 +91,15 @@ public sealed class ServiceProviderScope :
         return service;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckRegistered(Type serviceType, object? serviceKey)
+    {
+        if (registry.GetEntry(new ServiceIdentifier(serviceType, serviceKey)) is null)
+        {
+            ThrowNoKeyedService(serviceType, serviceKey);
+        }
+    }
+
     private static bool IsEnumerableService(Type serviceType) =>
         serviceType.IsConstructedGenericType && (serviceType.GetGenericTypeDefinition() == typeof(IEnumerable<>));
 
@@ -123,6 +133,30 @@ public sealed class ServiceProviderScope :
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T GetRequiredKeyedService<T>(object? serviceKey) => (T)GetRequiredKeyedService(typeof(T), serviceKey);
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T ResolveService<T>()
+    {
+        var serviceType = typeof(T);
+        var value = GetService(serviceType);
+        return value is null ? default! : (T)value;
+    }
+
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T ResolveKeyedService<T>(object? serviceKey)
+    {
+        var serviceType = typeof(T);
+        var value = GetKeyedService(serviceType, serviceKey);
+        if (value is null)
+        {
+            CheckRegistered(serviceType, serviceKey);
+            return default!;
+        }
+
+        return (T)value;
+    }
 
     //--------------------------------------------------------------------------------
     // ITypeActivator

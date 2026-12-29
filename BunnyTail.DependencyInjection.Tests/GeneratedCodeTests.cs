@@ -637,6 +637,47 @@ public sealed class GeneratedCodeTests
         Assert.Contains("global::Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<global::Demo.FooService>(services)", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("string?", "class")]
+    [InlineData("string?", "IComparable<T>")]
+    [InlineData("string?", "notnull")]
+    [InlineData("int?", "notnull")]
+    public void NullableArgumentOfConstrainedOpenGenericCompilesWithoutWarning(string argument, string constraint)
+    {
+        // Arrange
+        var source = $$"""
+            #nullable enable
+            using System;
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>
+                where T : {{constraint}};
+
+            [Scoped]
+            public sealed class Component(IRepository<{{argument}}> repository)
+            {
+                public object Repository { get; } = repository;
+            }
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services) => services.AddScoped(typeof(IRepository<>), typeof(Repository<>));
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains($"new global::Demo.Repository<{argument}>(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ObsoleteMembersCompileWithoutWarning()
     {
