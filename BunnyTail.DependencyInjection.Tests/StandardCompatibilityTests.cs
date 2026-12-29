@@ -63,6 +63,26 @@ public sealed class StandardCompatibilityTests
         public INullDependency? Dependency { get; } = dependency;
     }
 
+    public readonly record struct ConstructorStruct
+    {
+        public ConstructorStruct()
+        {
+            X = 1;
+        }
+
+        public int X { get; }
+    }
+
+    public sealed class StructDefaultConsumer(ConstructorStruct value = default)
+    {
+        public ConstructorStruct Value { get; } = value;
+    }
+
+    public sealed class NullableEnumDefaultConsumer(DayOfWeek? value = DayOfWeek.Monday)
+    {
+        public DayOfWeek? Value { get; } = value;
+    }
+
     public sealed class NullValueConsumer(int value)
     {
         public int Value { get; } = value;
@@ -162,6 +182,34 @@ public sealed class StandardCompatibilityTests
         // Act & Assert
         AssertGenerated(provider, typeof(NullKeyedValueConsumer));
         Assert.Equal(0, provider.GetRequiredService<NullKeyedValueConsumer>().Value);
+    }
+
+    [Fact]
+    public void DefaultValueOfStructParameterDoesNotRunConstructor()
+    {
+        // Arrange
+        IServiceCollection services = new ServiceCollection();
+        services.AddTransient<StructDefaultConsumer>();
+        using var standard = services.BuildServiceProvider();
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act & Assert
+        Assert.Equal(0, standard.GetRequiredService<StructDefaultConsumer>().Value.X);
+        Assert.Equal(0, provider.GetRequiredService<StructDefaultConsumer>().Value.X);
+    }
+
+    [Fact]
+    public void DefaultValueOfNullableEnumParameterIsPassed()
+    {
+        // Arrange
+        IServiceCollection services = new ServiceCollection();
+        services.AddTransient<NullableEnumDefaultConsumer>();
+        using var standard = services.BuildServiceProvider();
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act & Assert
+        Assert.Equal(DayOfWeek.Monday, standard.GetRequiredService<NullableEnumDefaultConsumer>().Value);
+        Assert.Equal(DayOfWeek.Monday, provider.GetRequiredService<NullableEnumDefaultConsumer>().Value);
     }
 
     [Fact]

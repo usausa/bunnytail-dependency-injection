@@ -2,10 +2,11 @@ namespace BunnyTail.DependencyInjection.Internal;
 
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 internal static class ParameterDefaults
 {
-    [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "Only default values of value types are created, and the default constructor of a value type requires no metadata.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "RuntimeHelpers.GetUninitializedObject is called only for value types, and it does not run a constructor.")]
     public static bool TryGetDefaultValue(ParameterInfo parameter, out object? defaultValue)
     {
         defaultValue = null;
@@ -16,12 +17,13 @@ internal static class ParameterDefaults
 
         var value = parameter.DefaultValue;
         var parameterType = parameter.ParameterType;
+        var underlyingType = Nullable.GetUnderlyingType(parameterType);
 
         if (value is null)
         {
-            if (parameterType.IsValueType && (Nullable.GetUnderlyingType(parameterType) is null))
+            if (parameterType.IsValueType && (underlyingType is null))
             {
-                defaultValue = Activator.CreateInstance(parameterType);
+                defaultValue = RuntimeHelpers.GetUninitializedObject(parameterType);
                 return true;
             }
 
@@ -29,9 +31,10 @@ internal static class ParameterDefaults
             return true;
         }
 
-        if (parameterType.IsEnum && (value.GetType() != parameterType))
+        var valueType = underlyingType ?? parameterType;
+        if (valueType.IsEnum && (value.GetType() != valueType))
         {
-            defaultValue = Enum.ToObject(parameterType, value);
+            defaultValue = Enum.ToObject(valueType, value);
             return true;
         }
 
