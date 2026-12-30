@@ -167,8 +167,50 @@ public sealed class DiagnosticTests
         Assert.DoesNotContain("AddTransient<global::Demo.Tracked>", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("public static class Outer { private interface IHidden; [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService; }", "Demo.Outer.IHidden")]
+    [InlineData("public class Outer { protected interface IHidden; [Singleton(WithInterfaces = true)] [Transient(WithInterfaces = true)] public sealed class Component : IHidden, IService; }", "Demo.Outer.IHidden")]
+    [InlineData("public static class Outer { private sealed class Hidden; [Singleton(Key = \"primary\", WithInterfaces = true)] public sealed class Component : IStore<Hidden[]>, IService; }", "Demo.IStore<Demo.Outer.Hidden[]>")]
+    [InlineData("file interface IHidden; [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService;", "Demo.IHidden")]
+    [InlineData("[Obsolete(\"removed\", true)] public interface IHidden; [Obsolete] [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService;", "Demo.IHidden")]
+    [InlineData("[Obsolete(\"removed\", true)] public sealed class Hidden; [Obsolete] [Singleton(WithInterfaces = true)] public sealed class Component : IStore<Hidden>, IService;", "Demo.IStore<Demo.Hidden>")]
+    [InlineData("[Obsolete(\"removed\", true)] public class Removed { public interface IHidden; } [Obsolete] public class Outer : Removed; [Singleton(WithInterfaces = true)] public sealed class Component : Outer.IHidden, IService;", "Demo.Removed.IHidden")]
+    [InlineData("[Obsolete(\"removed\", true)] public sealed class Hidden; public class Box<T> { public interface INested; } [Obsolete] public class Outer : Box<Hidden>; [Singleton(WithInterfaces = true)] public sealed class Component : Outer.INested, IService;", "Demo.Box<Demo.Hidden>.INested")]
+    [InlineData("[Obsolete(\"removed\", true)] public interface IHidden; [Obsolete] public static class Outer { public static class Middle { [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService; } }", "Demo.IHidden")]
+    [InlineData("public static class Outer { private struct Hidden; [Singleton(WithInterfaces = true)] public sealed class Component : IStore<Hidden?>, IService; }", "Demo.IStore<Demo.Outer.Hidden?>")]
+    [InlineData("[Singleton(WithInterfaces = true)] public sealed unsafe class Component : IStore<int*[]>, IService;", "Demo.IStore<int*[]>")]
+    public void Btdi0005InterfaceNotReferableEmitsDiagnostic(string declaration, string interfaceName)
+    {
+        // Arrange
+        var source = $$"""
+            using System;
+
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public interface IStore<T>;
+
+            {{declaration}}
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithAllowUnsafe().Run(source);
+
+        // Assert
+        var diagnostic = Assert.Single(result.Problems);
+        Assert.Equal("BTDI0005", diagnostic.Id);
+        Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity);
+        Assert.EndsWith("IService;", diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(diagnostic.Location.SourceSpan), StringComparison.Ordinal);
+        Assert.Contains($"interface=[{interfaceName}], type=[Demo.", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Demo.IService), ", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hidden", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
     [Fact]
-    public void Btdi0005ClassNamesDifferingOnlyInCaseEmitDiagnostic()
+    public void Btdi0005InterfaceOfMatchedClassNotReferableEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -177,18 +219,22 @@ public sealed class DiagnosticTests
 
             namespace Demo;
 
-            public sealed class FooService;
+            public interface IVisible;
+
+            public static class Outer
+            {
+                private interface IHidden;
+
+                public sealed class FooService : IHidden, IVisible;
+            }
 
             public static partial class Registrations
             {
-                [ComponentRegistration(Lifetime.Singleton, "Service$")]
+                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
                 public static partial IServiceCollection AddServices(this IServiceCollection services);
-            }
 
-            public static partial class RegistrationS
-            {
                 [ComponentRegistration(Lifetime.Singleton, "Service$")]
-                public static partial IServiceCollection AddOthers(this IServiceCollection services);
+                public static partial IServiceCollection AddImplementations(this IServiceCollection services);
             }
             """;
 
@@ -196,10 +242,108 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
 
         // Assert
-        var diagnostic = Assert.Single(result.Problems, static x => x.Id == "BTDI0005");
-        Assert.Contains("class=[Demo.Registrations], other=[Demo.RegistrationS]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        Assert.DoesNotContain(result.Problems, static x => x.Id == "CS8785");
-        Assert.Equal("Demo_RegistrationS.g.cs", Assert.Single(result.GeneratedSources.Keys, static x => x.StartsWith("Demo_Registration", StringComparison.OrdinalIgnoreCase)));
+        var diagnostic = Assert.Single(result.Problems);
+        Assert.Equal("BTDI0005", diagnostic.Id);
+        Assert.StartsWith("[ComponentRegistration(Lifetime.Singleton, \"Service$\", WithInterfaces = true)]", diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(diagnostic.Location.SourceSpan), StringComparison.Ordinal);
+        Assert.Contains("interface=[Demo.Outer.IHidden], type=[Demo.Outer.FooService]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("AddSingleton<global::Demo.Outer.FooService>(services)", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Demo.IVisible), ", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("IHidden", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("internal interface IHidden; public sealed class FooService : IHidden, Outer.IVisible;", "Library.IHidden")]
+    [InlineData("[System.Obsolete(\"removed\", true)] public interface IHidden; [System.Obsolete] public sealed class FooService : Outer.IVisible, IHidden;", "Library.IHidden")]
+    [InlineData("[System.Obsolete(\"removed\", true)] public interface IHidden; [System.Obsolete] public static class Old { public sealed class FooService : Outer.IVisible, IHidden; }", "Library.IHidden")]
+    [InlineData("public interface IHidden_1; public sealed class FooService : IHidden_1, Outer.IVisible;", "Library.IHidden-1")]
+    [InlineData("public sealed class FooService : Outer.IVisible, NotReferenced.IHidden;", "NotReferenced.IHidden")]
+    [InlineData("public sealed class FooService : ObsoleteLater.IHidden, Outer.IVisible;", "ObsoleteLater.IHidden")]
+    public void Btdi0005InterfaceInReferencedAssemblyNotReferableEmitsDiagnostic(string declaration, string interfaceName)
+    {
+        // Arrange
+        var library = $$"""
+            namespace Library;
+
+            [System.Obsolete]
+            public static class Outer
+            {
+                public interface IVisible;
+            }
+
+            {{declaration}}
+            """;
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", Assembly = "Library", WithInterfaces = true)]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+
+                [ComponentRegistration(Lifetime.Singleton, "Service$", Assembly = "Library")]
+                public static partial IServiceCollection AddImplementations(this IServiceCollection services);
+            }
+            """;
+        var notReferenced = new GeneratorTestRunner().WithAssemblyName("NotReferenced").Run("namespace NotReferenced; public interface IHidden;").CreateReference();
+        var beforeObsolete = new GeneratorTestRunner().WithAssemblyName("ObsoleteLater").Run("namespace ObsoleteLater; public interface IHidden;").CreateReference();
+        var afterObsolete = new GeneratorTestRunner().WithAssemblyName("ObsoleteLater").Run("namespace ObsoleteLater; [System.Obsolete(\"removed\", true)] public interface IHidden;").CreateReference();
+        using var stream = new MemoryStream();
+        new GeneratorTestRunner().WithAssemblyName("Library").WithReference(notReferenced).WithReference(beforeObsolete).Run(library).OutputCompilation.Emit(stream, cancellationToken: TestContext.Current.CancellationToken);
+        var image = Encoding.Latin1.GetBytes(Encoding.Latin1.GetString(stream.ToArray()).Replace("IHidden_1", "IHidden-1", StringComparison.Ordinal));
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithReference(afterObsolete).WithReference(MetadataReference.CreateFromImage(image)).Run(source);
+
+        // Assert
+        var diagnostic = Assert.Single(result.Problems);
+        Assert.Equal("BTDI0005", diagnostic.Id);
+        Assert.Contains($"interface=[{interfaceName}], type=[Library.", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Library.Outer.IVisible), ", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("IHidden", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("WithInterfaces = false", "")]
+    [InlineData("As = typeof(IService)", "")]
+    [InlineData("As = typeof(IService), WithInterfaces = true", "", "BTDI0008", "BTDI0008")]
+    [InlineData("WithInterfaces = true", "Demo.Outer.IHidden")]
+    public void Btdi0005InterfaceNotForwardedEmitsNoDiagnostic(string options, string ignoreInterface, params string[] expected)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public sealed class Other;
+
+            public static class Outer
+            {
+                private interface IHidden;
+
+                [Singleton({{options}})]
+                public sealed class FooService : IHidden, IService;
+            }
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "^Other$", WithInterfaces = true)]
+                [ComponentRegistration(Lifetime.Singleton, "Service$", {{options}})]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.CreateRunner(ignoreInterface).WithAssemblyName("Demo").GetProblems(source);
+
+        // Assert
+        Assert.Equal(expected, problems.Select(static x => x.Id));
     }
 
     [Fact]
@@ -279,7 +423,42 @@ public sealed class DiagnosticTests
     }
 
     [Fact]
-    public void Btdi0009InvalidGenerateComponentFactoryTargetEmitsDiagnostic()
+    public void Btdi0009ClassNamesDifferingOnlyInCaseEmitDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public sealed class FooService;
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+
+            public static partial class RegistrationS
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$")]
+                public static partial IServiceCollection AddOthers(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        var diagnostic = Assert.Single(result.Problems, static x => x.Id == "BTDI0009");
+        Assert.Contains("class=[Demo.Registrations], other=[Demo.RegistrationS]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Problems, static x => x.Id == "CS8785");
+        Assert.Equal("Demo_RegistrationS.g.cs", Assert.Single(result.GeneratedSources.Keys, static x => x.StartsWith("Demo_Registration", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void Btdi0010InvalidGenerateComponentFactoryTargetEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -296,12 +475,12 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0009");
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0010");
     }
 
     [Theory]
-    [InlineData("BTDI0009", "GenerateComponentFactory(typeof(Demo.NotConstructible))")]
-    [InlineData("BTDI0201", "GenerateComponentFactory(typeof(Demo.Component), PostConstruct = \"Missing\")")]
+    [InlineData("BTDI0010", "GenerateComponentFactory(typeof(Demo.NotConstructible))")]
+    [InlineData("BTDI0202", "GenerateComponentFactory(typeof(Demo.Component), PostConstruct = \"Missing\")")]
     public void GenerateComponentFactoryDiagnosticIsReportedAtAttribute(string id, string attribute)
     {
         // Arrange
@@ -328,7 +507,7 @@ public sealed class DiagnosticTests
     [Theory]
     [InlineData("public Component([FromKeyedServices(Kind.B)] object value) { }")]
     [InlineData("[Inject(Key = Kind.B)] public object Value { get; set; } = default!;")]
-    public void Btdi0009TargetWithKeyThatCannotBeWrittenEmitsDiagnostic(string member)
+    public void Btdi0010TargetWithKeyThatCannotBeWrittenEmitsDiagnostic(string member)
     {
         // Arrange
         var source = $$"""
@@ -351,11 +530,11 @@ public sealed class DiagnosticTests
         var problems = GeneratorTestHelper.GetProblemIds(source);
 
         // Assert
-        Assert.Equal(["BTDI0009"], problems);
+        Assert.Equal(["BTDI0010"], problems);
     }
 
     [Fact]
-    public void Btdi0009TargetWithMissingTypeEmitsDiagnostic()
+    public void Btdi0010TargetWithMissingTypeEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -370,187 +549,8 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithReference(library.CreateReference()).Run(source);
 
         // Assert
-        Assert.Equal(["BTDI0009"], result.Problems.Select(static x => x.Id));
+        Assert.Equal(["BTDI0010"], result.Problems.Select(static x => x.Id));
         Assert.DoesNotContain("Library.Component", result.AllGeneratedText, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("public static class Outer { private interface IHidden; [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService; }", "Demo.Outer.IHidden")]
-    [InlineData("public class Outer { protected interface IHidden; [Singleton(WithInterfaces = true)] [Transient(WithInterfaces = true)] public sealed class Component : IHidden, IService; }", "Demo.Outer.IHidden")]
-    [InlineData("public static class Outer { private sealed class Hidden; [Singleton(Key = \"primary\", WithInterfaces = true)] public sealed class Component : IStore<Hidden[]>, IService; }", "Demo.IStore<Demo.Outer.Hidden[]>")]
-    [InlineData("file interface IHidden; [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService;", "Demo.IHidden")]
-    [InlineData("[Obsolete(\"removed\", true)] public interface IHidden; [Obsolete] [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService;", "Demo.IHidden")]
-    [InlineData("[Obsolete(\"removed\", true)] public sealed class Hidden; [Obsolete] [Singleton(WithInterfaces = true)] public sealed class Component : IStore<Hidden>, IService;", "Demo.IStore<Demo.Hidden>")]
-    [InlineData("[Obsolete(\"removed\", true)] public class Removed { public interface IHidden; } [Obsolete] public class Outer : Removed; [Singleton(WithInterfaces = true)] public sealed class Component : Outer.IHidden, IService;", "Demo.Removed.IHidden")]
-    [InlineData("[Obsolete(\"removed\", true)] public sealed class Hidden; public class Box<T> { public interface INested; } [Obsolete] public class Outer : Box<Hidden>; [Singleton(WithInterfaces = true)] public sealed class Component : Outer.INested, IService;", "Demo.Box<Demo.Hidden>.INested")]
-    [InlineData("[Obsolete(\"removed\", true)] public interface IHidden; [Obsolete] public static class Outer { public static class Middle { [Singleton(WithInterfaces = true)] public sealed class Component : IHidden, IService; } }", "Demo.IHidden")]
-    [InlineData("public static class Outer { private struct Hidden; [Singleton(WithInterfaces = true)] public sealed class Component : IStore<Hidden?>, IService; }", "Demo.IStore<Demo.Outer.Hidden?>")]
-    [InlineData("[Singleton(WithInterfaces = true)] public sealed unsafe class Component : IStore<int*[]>, IService;", "Demo.IStore<int*[]>")]
-    public void Btdi0010InterfaceNotReferableEmitsDiagnostic(string declaration, string interfaceName)
-    {
-        // Arrange
-        var source = $$"""
-            using System;
-
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IService;
-
-            public interface IStore<T>;
-
-            {{declaration}}
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithAllowUnsafe().Run(source);
-
-        // Assert
-        var diagnostic = Assert.Single(result.Problems);
-        Assert.Equal("BTDI0010", diagnostic.Id);
-        Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity);
-        Assert.EndsWith("IService;", diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(diagnostic.Location.SourceSpan), StringComparison.Ordinal);
-        Assert.Contains($"interface=[{interfaceName}], type=[Demo.", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Demo.IService), ", result.AllGeneratedText, StringComparison.Ordinal);
-        Assert.DoesNotContain("Hidden", result.AllGeneratedText, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Btdi0010InterfaceOfMatchedClassNotReferableEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IVisible;
-
-            public static class Outer
-            {
-                private interface IHidden;
-
-                public sealed class FooService : IHidden, IVisible;
-            }
-
-            public static partial class Registrations
-            {
-                [ComponentRegistration(Lifetime.Singleton, "Service$", WithInterfaces = true)]
-                public static partial IServiceCollection AddServices(this IServiceCollection services);
-
-                [ComponentRegistration(Lifetime.Singleton, "Service$")]
-                public static partial IServiceCollection AddImplementations(this IServiceCollection services);
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
-
-        // Assert
-        var diagnostic = Assert.Single(result.Problems);
-        Assert.Equal("BTDI0010", diagnostic.Id);
-        Assert.StartsWith("[ComponentRegistration(Lifetime.Singleton, \"Service$\", WithInterfaces = true)]", diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(diagnostic.Location.SourceSpan), StringComparison.Ordinal);
-        Assert.Contains("interface=[Demo.Outer.IHidden], type=[Demo.Outer.FooService]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        Assert.Contains("AddSingleton<global::Demo.Outer.FooService>(services)", result.AllGeneratedText, StringComparison.Ordinal);
-        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Demo.IVisible), ", result.AllGeneratedText, StringComparison.Ordinal);
-        Assert.DoesNotContain("IHidden", result.AllGeneratedText, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("internal interface IHidden; public sealed class FooService : IHidden, Outer.IVisible;", "Library.IHidden")]
-    [InlineData("[System.Obsolete(\"removed\", true)] public interface IHidden; [System.Obsolete] public sealed class FooService : Outer.IVisible, IHidden;", "Library.IHidden")]
-    [InlineData("[System.Obsolete(\"removed\", true)] public interface IHidden; [System.Obsolete] public static class Old { public sealed class FooService : Outer.IVisible, IHidden; }", "Library.IHidden")]
-    [InlineData("public interface IHidden_1; public sealed class FooService : IHidden_1, Outer.IVisible;", "Library.IHidden-1")]
-    [InlineData("public sealed class FooService : Outer.IVisible, NotReferenced.IHidden;", "NotReferenced.IHidden")]
-    [InlineData("public sealed class FooService : ObsoleteLater.IHidden, Outer.IVisible;", "ObsoleteLater.IHidden")]
-    public void Btdi0010InterfaceInReferencedAssemblyNotReferableEmitsDiagnostic(string declaration, string interfaceName)
-    {
-        // Arrange
-        var library = $$"""
-            namespace Library;
-
-            [System.Obsolete]
-            public static class Outer
-            {
-                public interface IVisible;
-            }
-
-            {{declaration}}
-            """;
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public static partial class Registrations
-            {
-                [ComponentRegistration(Lifetime.Singleton, "Service$", Assembly = "Library", WithInterfaces = true)]
-                public static partial IServiceCollection AddServices(this IServiceCollection services);
-
-                [ComponentRegistration(Lifetime.Singleton, "Service$", Assembly = "Library")]
-                public static partial IServiceCollection AddImplementations(this IServiceCollection services);
-            }
-            """;
-        var notReferenced = new GeneratorTestRunner().WithAssemblyName("NotReferenced").Run("namespace NotReferenced; public interface IHidden;").CreateReference();
-        var beforeObsolete = new GeneratorTestRunner().WithAssemblyName("ObsoleteLater").Run("namespace ObsoleteLater; public interface IHidden;").CreateReference();
-        var afterObsolete = new GeneratorTestRunner().WithAssemblyName("ObsoleteLater").Run("namespace ObsoleteLater; [System.Obsolete(\"removed\", true)] public interface IHidden;").CreateReference();
-        using var stream = new MemoryStream();
-        new GeneratorTestRunner().WithAssemblyName("Library").WithReference(notReferenced).WithReference(beforeObsolete).Run(library).OutputCompilation.Emit(stream, cancellationToken: TestContext.Current.CancellationToken);
-        var image = Encoding.Latin1.GetBytes(Encoding.Latin1.GetString(stream.ToArray()).Replace("IHidden_1", "IHidden-1", StringComparison.Ordinal));
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithReference(afterObsolete).WithReference(MetadataReference.CreateFromImage(image)).Run(source);
-
-        // Assert
-        var diagnostic = Assert.Single(result.Problems);
-        Assert.Equal("BTDI0010", diagnostic.Id);
-        Assert.Contains($"interface=[{interfaceName}], type=[Library.", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        Assert.Contains("ForwardingServiceDescriptor(typeof(global::Library.Outer.IVisible), ", result.AllGeneratedText, StringComparison.Ordinal);
-        Assert.DoesNotContain("IHidden", result.AllGeneratedText, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("WithInterfaces = false", "")]
-    [InlineData("As = typeof(IService)", "")]
-    [InlineData("As = typeof(IService), WithInterfaces = true", "", "BTDI0008", "BTDI0008")]
-    [InlineData("WithInterfaces = true", "Demo.Outer.IHidden")]
-    public void Btdi0010InterfaceNotForwardedEmitsNoDiagnostic(string options, string ignoreInterface, params string[] expected)
-    {
-        // Arrange
-        var source = $$"""
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IService;
-
-            public sealed class Other;
-
-            public static class Outer
-            {
-                private interface IHidden;
-
-                [Singleton({{options}})]
-                public sealed class FooService : IHidden, IService;
-            }
-
-            public static partial class Registrations
-            {
-                [ComponentRegistration(Lifetime.Singleton, "^Other$", WithInterfaces = true)]
-                [ComponentRegistration(Lifetime.Singleton, "Service$", {{options}})]
-                public static partial IServiceCollection AddServices(this IServiceCollection services);
-            }
-            """;
-
-        // Act
-        var problems = GeneratorTestHelper.CreateRunner(ignoreInterface).WithAssemblyName("Demo").GetProblems(source);
-
-        // Assert
-        Assert.Equal(expected, problems.Select(static x => x.Id));
     }
 
     // ------------------------------------------------------------
@@ -821,142 +821,7 @@ public sealed class DiagnosticTests
     // ------------------------------------------------------------
 
     [Fact]
-    public void Btdi0201InvalidGenerateComponentFactoryPostConstructEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            [assembly: GenerateComponentFactory(typeof(Demo.Uncontrolled), PostConstruct = "Missing")]
-
-            namespace Demo;
-
-            public sealed class Uncontrolled;
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0201");
-    }
-
-    [Fact]
-    public void Btdi0201InvalidPostConstructEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            [Singleton(PostConstruct = "Missing")]
-            public sealed class Component;
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0201");
-    }
-
-    [Fact]
-    public void Btdi0202ConflictingPostConstructEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            [Singleton(PostConstruct = nameof(First))]
-            [Transient(PostConstruct = nameof(Second))]
-            public sealed class Component
-            {
-                public void First()
-                {
-                }
-
-                public void Second()
-                {
-                }
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0202");
-    }
-
-    [Fact]
-    public void Btdi0203InjectPropertyWithoutPublicSetterEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface INavigator;
-
-            [Singleton(As = typeof(INavigator))]
-            public sealed class Navigator : INavigator;
-
-            [Transient]
-            public sealed class ViewModel
-            {
-                [Inject]
-                public INavigator Navigator { get; private set; } = default!;
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
-
-        // Assert
-        Assert.Equal(["BTDI0203"], result.Problems.Select(static x => x.Id));
-        Assert.DoesNotContain("new global::Demo.ViewModel(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("public virtual INavigator Navigator { get; protected set; }", "[Inject] public override INavigator Navigator => base.Navigator;")]
-    [InlineData("[Inject] public virtual INavigator Navigator { get; protected set; }", "public override INavigator Navigator => base.Navigator;")]
-    [InlineData("public INavigator Navigator { get; set; }", "[Inject] public new INavigator Navigator => base.Navigator;")]
-    public void Btdi0203InheritedInjectPropertyWithoutPublicSetterEmitsDiagnostic(string baseProperty, string property)
-    {
-        // Arrange
-        var source = $$"""
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface INavigator;
-
-            public abstract class ViewModelBase
-            {
-                {{baseProperty}} = default!;
-            }
-
-            [Transient]
-            [Transient(Key = "primary")]
-            public sealed class ViewModel : ViewModelBase
-            {
-                {{property}}
-            }
-            """;
-
-        // Act
-        var problems = GeneratorTestHelper.GetProblemIds(source);
-
-        // Assert
-        Assert.Equal(["BTDI0203"], problems);
-    }
-
-    [Fact]
-    public void Btdi0204AmbiguousConstructorEmitsDiagnostic()
+    public void Btdi0201AmbiguousConstructorEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -983,9 +848,144 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        var diagnostic = Assert.Single(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0204");
+        var diagnostic = Assert.Single(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0201");
         Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity);
         Assert.DoesNotContain("new global::Demo.Component(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Btdi0202InvalidGenerateComponentFactoryPostConstructEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            [assembly: GenerateComponentFactory(typeof(Demo.Uncontrolled), PostConstruct = "Missing")]
+
+            namespace Demo;
+
+            public sealed class Uncontrolled;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0202");
+    }
+
+    [Fact]
+    public void Btdi0202InvalidPostConstructEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            [Singleton(PostConstruct = "Missing")]
+            public sealed class Component;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0202");
+    }
+
+    [Fact]
+    public void Btdi0203ConflictingPostConstructEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            [Singleton(PostConstruct = nameof(First))]
+            [Transient(PostConstruct = nameof(Second))]
+            public sealed class Component
+            {
+                public void First()
+                {
+                }
+
+                public void Second()
+                {
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0203");
+    }
+
+    [Fact]
+    public void Btdi0204InjectPropertyWithoutPublicSetterEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface INavigator;
+
+            [Singleton(As = typeof(INavigator))]
+            public sealed class Navigator : INavigator;
+
+            [Transient]
+            public sealed class ViewModel
+            {
+                [Inject]
+                public INavigator Navigator { get; private set; } = default!;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Equal(["BTDI0204"], result.Problems.Select(static x => x.Id));
+        Assert.DoesNotContain("new global::Demo.ViewModel(", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("public virtual INavigator Navigator { get; protected set; }", "[Inject] public override INavigator Navigator => base.Navigator;")]
+    [InlineData("[Inject] public virtual INavigator Navigator { get; protected set; }", "public override INavigator Navigator => base.Navigator;")]
+    [InlineData("public INavigator Navigator { get; set; }", "[Inject] public new INavigator Navigator => base.Navigator;")]
+    public void Btdi0204InheritedInjectPropertyWithoutPublicSetterEmitsDiagnostic(string baseProperty, string property)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface INavigator;
+
+            public abstract class ViewModelBase
+            {
+                {{baseProperty}} = default!;
+            }
+
+            [Transient]
+            [Transient(Key = "primary")]
+            public sealed class ViewModel : ViewModelBase
+            {
+                {{property}}
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Equal(["BTDI0204"], problems);
     }
 
     // ------------------------------------------------------------
@@ -993,7 +993,620 @@ public sealed class DiagnosticTests
     // ------------------------------------------------------------
 
     [Fact]
-    public void Btdi0301CircularDependencyEmitsDiagnostic()
+    public void Btdi0301UnresolvedDependencyEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public sealed class NotRegistered;
+
+            [Singleton]
+            public sealed class Component(NotRegistered dependency);
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+    }
+
+    [Fact]
+    public void Btdi0301ClassWithoutPublicConstructorEmitsDiagnostic()
+    {
+        // Arrange: a class skipped by the pattern is not registered
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public sealed class FooService
+            {
+                private FooService()
+                {
+                }
+            }
+
+            [Singleton]
+            public sealed class Component(FooService service);
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Equal(["BTDI0103", "BTDI0301"], problems.Order());
+    }
+
+    [Fact]
+    public void Btdi0301KeyedOnlyRegistrationEmitsDiagnostic()
+    {
+        // Arrange: a keyed registration never satisfies a non-keyed dependency
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IDependency;
+
+            public sealed class Dependency : IDependency;
+
+            [Transient]
+            public sealed class Component(IDependency dependency);
+
+            public static class Registrations
+            {
+                public static void Register(IServiceCollection services)
+                {
+                    services.AddKeyedSingleton<IDependency, Dependency>("key");
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+    }
+
+    [Fact]
+    public void Btdi0301FactoryAndInstanceRegistrationsEmitNoDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IClock;
+
+            public sealed class SystemClock : IClock;
+
+            public interface ITimer;
+
+            public sealed class SystemTimer : ITimer;
+
+            public interface IStore;
+
+            public sealed class MemoryStore : IStore;
+
+            public interface ICache;
+
+            public sealed class MemoryCache : ICache;
+
+            [Singleton]
+            public sealed class Component(IClock clock, ITimer timer, IStore store, ICache cache);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    services.AddSingleton<IClock>(static _ => new SystemClock());
+                    services.Add(ServiceDescriptor.Describe(typeof(ITimer), typeof(SystemTimer), ServiceLifetime.Singleton));
+                    services.Add(new ServiceDescriptor(typeof(IStore), new MemoryStore()));
+                    services.AddSingleton(typeof(ICache), new MemoryCache());
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+    }
+
+    [Theory]
+    [InlineData("services.Add(new(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
+    [InlineData("services.TryAdd(new ServiceDescriptor(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
+    [InlineData("services.TryAddEnumerable(new ServiceDescriptor(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
+    [InlineData("services.Add(new(typeof(IService), new Service()));")]
+    [InlineData("services.Add(new(typeof(IService), static _ => new Service(), ServiceLifetime.Singleton));")]
+    public void Btdi0301DescriptorRegistrationEmitsNoDiagnostic(string registration)
+    {
+        var problems = GeneratorTestHelper.GetProblemIds(
+            $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public sealed class Service : IService;
+
+            [Singleton]
+            public sealed class Component(IService service);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    {{registration}}
+                }
+            }
+            """);
+
+        Assert.Empty(problems);
+    }
+
+    [Theory]
+    [InlineData("private sealed class Impl : IService;")]
+    [InlineData("public sealed class Impl : IService { public Impl(int value = 0) { _ = value; } }")]
+    public void Btdi0301RegistrationWithoutGeneratedFactoryEmitsNoDiagnostic(string declaration)
+    {
+        // Arrange
+        var source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            [Singleton]
+            public sealed class Component(IService service);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services) => services.AddSingleton<IService, Impl>();
+
+            """ + declaration + """
+
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+    }
+
+    [Fact]
+    public void Btdi0301TypeMadeByAnotherGeneratorEmitsNoDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IKnown;
+
+            public sealed class Box<T>;
+
+            [Singleton]
+            public sealed class Component(Box<Made> value, Box<IKnown> known)
+            {
+                [Inject]
+                public Box<Made?[]> Value { get; set; } = default!;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithGeneratedSource("namespace Demo; public sealed class Made;").Run(source);
+
+        // Assert
+        Assert.Contains("[Demo.Box<global::Demo.IKnown>]", Assert.Single(result.Problems).GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Btdi0301DefaultValueParameterEmitsNoDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IOptionalThing;
+
+            [Singleton]
+            public sealed class UsesOptional(IOptionalThing? thing = null)
+            {
+                public IOptionalThing? Thing { get; } = thing;
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+    }
+
+    [Fact]
+    public void Btdi0301TupleElementNamesEmitNoDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IHandler<T>;
+
+            [Singleton(As = typeof(IHandler<(int, string)>))]
+            public sealed class TupleHandler : IHandler<(int, string)>;
+
+            [Singleton]
+            public sealed class UsesTupleHandler(IHandler<(int Id, string Name)> handler);
+
+            public interface IRepository<T>;
+
+            public sealed class Repository<T> : IRepository<T>;
+
+            [Singleton]
+            public sealed class UsesTupleRepository(IRepository<(int, string)> repository);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+        Assert.Contains("typeof(global::Demo.Repository<global::System.ValueTuple<int, string>>)", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("IStore<(int Id, string Name)>", "IStore<(int, string)>")]
+    [InlineData("IStore<int?>", "IStore<int?>")]
+    [InlineData("IStore<string?>", "IStore<string>")]
+    [InlineData("IStore<string[]?[]>", "IStore<string[][]>")]
+    [InlineData("IStore<string[]?[,]>", "IStore<string[,][]>")]
+    [InlineData("IStore<Dictionary<string, int?>?>", "IStore<Dictionary<string, int?>>")]
+    [InlineData("Box<string?>.INested", "Box<string>.INested")]
+    public void Btdi0301ForwardedInterfaceOfSameTypeEmitsNoDiagnostic(string forwarded, string required)
+    {
+        // Arrange
+        var source = $$"""
+            using System.Collections.Generic;
+
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IStore<T>;
+
+            public static class Box<T>
+            {
+                public interface INested;
+            }
+
+            [Singleton(WithInterfaces = true)]
+            public sealed class Store : {{forwarded}};
+
+            [Singleton]
+            public sealed class UsesStore({{required}} store);
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+    }
+
+    [Fact]
+    public void Btdi0301SameDiagnosticIsReportedOnce()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IA;
+
+            public interface IB;
+
+            public sealed class NotRegistered;
+
+            [Singleton(As = typeof(IA))]
+            [Singleton(As = typeof(IB))]
+            public sealed class Multi(NotRegistered notRegistered) : IA, IB;
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Single(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+    }
+
+    [Theory]
+    [InlineData("As = typeof(IFirst)", "As = typeof(ISecond)")]
+    [InlineData("As = typeof(ISecond)", "As = typeof(IFirst)")]
+    [InlineData("WithInterfaces = false", "WithInterfaces = true")]
+    [InlineData("WithInterfaces = true", "WithInterfaces = false")]
+    public void Btdi0301ServiceOfEachPatternEmitsNoDiagnostic(string first, string second)
+    {
+        var problems = GeneratorTestHelper.GetProblemIds(
+            $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IFirst;
+
+            public interface ISecond;
+
+            public sealed class FooService : IFirst, ISecond;
+
+            [Singleton]
+            public sealed class Component(IFirst first, ISecond second);
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Singleton, "Service$", {{first}})]
+                [ComponentRegistration(Lifetime.Singleton, "^Foo", {{second}})]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """);
+
+        Assert.Empty(problems);
+    }
+
+    [Theory]
+    [InlineData("Singleton", "Scoped", "BTDI0302", "BTDI0302")]
+    [InlineData("Scoped", "Singleton")]
+    public void Btdi0302LifetimeOfLaterPatternIsUsed(string first, string second, params string[] expected)
+    {
+        var problems = GeneratorTestHelper.GetProblemIds(
+            $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public sealed class FooService : IService;
+
+            [Singleton]
+            public sealed class Component(IService service, FooService implementation);
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.{{first}}, "Service$", WithInterfaces = true)]
+                [ComponentRegistration(Lifetime.{{second}}, "^Foo")]
+                public static partial IServiceCollection AddServices(this IServiceCollection services);
+            }
+            """);
+
+        Assert.Equal(expected, problems);
+    }
+
+    [Fact]
+    public void Btdi0302CaptiveDependencyEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            [Scoped]
+            public sealed class ScopedDependency;
+
+            [Singleton]
+            public sealed class SingletonComponent(ScopedDependency dependency);
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
+    }
+
+    [Theory]
+    [InlineData("services.AddSingleton<Target>(); services.TryAddScoped<Target>();", false)]
+    [InlineData("services.TryAddScoped<Target>(); services.AddSingleton<Target>();", false)]
+    [InlineData("services.AddScoped<Target>(); services.TryAddSingleton<Target>();", true)]
+    [InlineData("services.TryAddScoped<Target>();", true)]
+    [InlineData("services.AddScoped<Target>(); services.Replace(ServiceDescriptor.Singleton<Target, Target>());", false)]
+    [InlineData("services.AddSingleton<Target>(); services.Replace(ServiceDescriptor.Scoped<Target, Target>());", true)]
+    [InlineData("services.Replace(ServiceDescriptor.Singleton<Target, Target>());", false)]
+    public void Btdi0302LifetimeOfUsedRegistrationIsUsed(string registration, bool isReported)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+
+            namespace Demo;
+
+            public sealed class Target;
+
+            [Singleton]
+            public sealed class Component(Target target)
+            {
+                public Target Target { get; } = target;
+            }
+
+            public static class Registrations
+            {
+                public static void Register(IServiceCollection services)
+                {
+                    {{registration}}
+                }
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Equal(isReported ? ["BTDI0302"] : [], problems);
+    }
+
+    [Theory]
+    [InlineData("WithInterfaces = true", "services.AddClock().Replace(ServiceDescriptor.Singleton<IClock, FakeClock>());", false)]
+    [InlineData("As = typeof(IClock)", "services.AddClock().Replace(ServiceDescriptor.Singleton<IClock, FakeClock>());", false)]
+    [InlineData("As = typeof(IClock)", "services.AddClock(); services.Replace(new(typeof(IClock), typeof(FakeClock), ServiceLifetime.Singleton));", false)]
+    [InlineData("WithInterfaces = true", "services.AddClock().Replace(ServiceDescriptor.Scoped<IClock, FakeClock>());", true)]
+    [InlineData("As = typeof(IClock)", "services.AddClock().Replace(ServiceDescriptor.Singleton<IOther, Other>());", true)]
+    [InlineData("As = typeof(IClock)", "services.AddClock();", true)]
+    public void Btdi0302ReplacedConventionRegistrationIsNotUsed(string option, string registration, bool isReported)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection.Extensions;
+
+            namespace Demo;
+
+            public interface IOther;
+
+            public sealed class Other : IOther;
+
+            public interface IClock;
+
+            public sealed class SystemClock : IClock;
+
+            public sealed class FakeClock : IClock;
+
+            [Singleton]
+            public sealed class Component(IClock clock);
+
+            public static partial class Registrations
+            {
+                [ComponentRegistration(Lifetime.Scoped, "^SystemClock$", {{option}})]
+                public static partial IServiceCollection AddClock(this IServiceCollection services);
+
+                public static void Register(IServiceCollection services)
+                {
+                    {{registration}}
+                }
+            }
+            """;
+
+        // Act
+        var problems = GeneratorTestHelper.GetProblemIds(source);
+
+        // Assert
+        Assert.Equal(isReported ? ["BTDI0302"] : [], problems);
+    }
+
+    [Fact]
+    public void Btdi0302KeyedRegistrationEmitsNoDiagnostic()
+    {
+        // Arrange: the non-keyed IDependency is a singleton, and the later keyed scoped registration must not override it
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IDependency;
+
+            public sealed class SingletonDependency : IDependency;
+
+            public sealed class ScopedDependency : IDependency;
+
+            [Singleton]
+            public sealed class Component(IDependency dependency);
+
+            public static class Registrations
+            {
+                public static void Register(IServiceCollection services)
+                {
+                    services.AddSingleton<IDependency, SingletonDependency>();
+                    services.AddKeyedScoped<IDependency, ScopedDependency>("key");
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
+    }
+
+    [Fact]
+    public void Btdi0302FactoryRegistrationLifetimeEmitsDiagnostic()
+    {
+        // Arrange
+        const string source = """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IContext;
+
+            public sealed class Context : IContext;
+
+            [Singleton]
+            public sealed class Component(IContext context);
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services)
+                {
+                    services.Add(ServiceDescriptor.Describe(typeof(IContext), static _ => new Context(), ServiceLifetime.Scoped));
+                }
+            }
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().Run(source);
+
+        // Assert
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
+    }
+
+    [Fact]
+    public void Btdi0303CircularDependencyEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -1012,11 +1625,11 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0303");
     }
 
     [Fact]
-    public void Btdi0301ContainsOnlyTypesOfCycle()
+    public void Btdi0303ContainsOnlyTypesOfCycle()
     {
         // Arrange
         const string source = """
@@ -1044,12 +1657,12 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        var diagnostic = Assert.Single(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+        var diagnostic = Assert.Single(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0303");
         Assert.Contains("chain=[Demo.First -> Demo.Second -> Demo.First]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Btdi0301TransientCycleDoesNotBreakInlineExpansionEmitsDiagnostic()
+    public void Btdi0303TransientCycleDoesNotBreakInlineExpansionEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -1068,7 +1681,7 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0301");
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0303");
 
         var generated = result.GeneratedSource("GeneratedComponents.g.cs");
         Assert.Contains(".GetValue<global::Demo.First>(scope)", generated, StringComparison.Ordinal);
@@ -1079,7 +1692,7 @@ public sealed class DiagnosticTests
     [InlineData("[Singleton(WithInterfaces = true)] public sealed class First(Second second) : IMade, IKnown;")]
     [InlineData("public sealed class FirstService(Second second) : IKnown, IMade;")]
     [InlineData("public sealed class FirstService(Second second) : IMade, IKnown;")]
-    public void Btdi0301InterfaceMadeByAnotherGeneratorEmitsDiagnostic(string declaration)
+    public void Btdi0303InterfaceMadeByAnotherGeneratorEmitsDiagnostic(string declaration)
     {
         // Arrange
         var source = $$"""
@@ -1108,7 +1721,7 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithGeneratedSource("namespace Demo; public interface IMade;").Run(source);
 
         // Assert
-        Assert.Equal("BTDI0301", Assert.Single(result.Problems).Id);
+        Assert.Equal("BTDI0303", Assert.Single(result.Problems).Id);
     }
 
     [Theory]
@@ -1124,7 +1737,7 @@ public sealed class DiagnosticTests
     [InlineData("services.AddTransient<IFoo, DefaultFoo>(); services.AddTransient<IBar, Bar>(); services.Replace(new(typeof(IFoo), typeof(Foo), ServiceLifetime.Transient));")]
     [InlineData("services.AddTransient<IFoo, DefaultFoo>().AddTransient<IBar, Bar>().AddTransient<IFoo, Foo>();")]
     [InlineData("services.AddTransient<IBar, Bar>(); services.AddTransient<IFoo, DefaultFoo>().AddTransient<IFoo, Foo>();")]
-    public void Btdi0301RegistrationThatIsNotUsedEmitsNoDiagnostic(string registration)
+    public void Btdi0303RegistrationThatIsNotUsedEmitsNoDiagnostic(string registration)
     {
         // Act
         var problems = GeneratorTestHelper.GetProblemIds(CreateCycleSource(registration));
@@ -1141,14 +1754,14 @@ public sealed class DiagnosticTests
     [InlineData("services.AddTransient<IFoo, Foo>(); services.AddTransient<IBar, Bar>(); services.TryAddEnumerable(ServiceDescriptor.Transient<IFoo, DefaultFoo>());")]
     [InlineData("services.AddTransient<IFoo, Foo>().AddTransient<IBar, Bar>().AddTransient<IFoo, DefaultFoo>();")]
     [InlineData("services.AddTransient<IFoo, Foo>().AddTransient<IBar, Bar>(); services.AddTransient<IFoo, DefaultFoo>();")]
-    public void Btdi0301RegistrationThatIsUsedEmitsWarning(string registration)
+    public void Btdi0303RegistrationThatIsUsedEmitsWarning(string registration)
     {
         // Act
         var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(CreateCycleSource(registration));
 
         // Assert
         var diagnostic = Assert.Single(result.Diagnostics(["BTDI"]));
-        Assert.Equal("BTDI0301", diagnostic.Id);
+        Assert.Equal("BTDI0303", diagnostic.Id);
         Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity);
         Assert.Empty(diagnostic.Descriptor.CustomTags);
     }
@@ -1242,625 +1855,58 @@ public sealed class DiagnosticTests
         }
         """;
 
-    [Fact]
-    public void Btdi0302UnresolvedDependencyEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public sealed class NotRegistered;
-
-            [Singleton]
-            public sealed class Component(NotRegistered dependency);
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
-    }
-
-    [Fact]
-    public void Btdi0302ClassWithoutPublicConstructorEmitsDiagnostic()
-    {
-        // Arrange: a class skipped by the pattern is not registered
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public sealed class FooService
-            {
-                private FooService()
-                {
-                }
-            }
-
-            [Singleton]
-            public sealed class Component(FooService service);
-
-            public static partial class Registrations
-            {
-                [ComponentRegistration(Lifetime.Singleton, "Service$")]
-                public static partial IServiceCollection AddServices(this IServiceCollection services);
-            }
-            """;
-
-        // Act
-        var problems = GeneratorTestHelper.GetProblemIds(source);
-
-        // Assert
-        Assert.Equal(["BTDI0103", "BTDI0302"], problems.Order());
-    }
-
-    [Fact]
-    public void Btdi0302KeyedOnlyRegistrationEmitsDiagnostic()
-    {
-        // Arrange: a keyed registration never satisfies a non-keyed dependency
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IDependency;
-
-            public sealed class Dependency : IDependency;
-
-            [Transient]
-            public sealed class Component(IDependency dependency);
-
-            public static class Registrations
-            {
-                public static void Register(IServiceCollection services)
-                {
-                    services.AddKeyedSingleton<IDependency, Dependency>("key");
-                }
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
-    }
-
-    [Fact]
-    public void Btdi0302FactoryAndInstanceRegistrationsEmitNoDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IClock;
-
-            public sealed class SystemClock : IClock;
-
-            public interface ITimer;
-
-            public sealed class SystemTimer : ITimer;
-
-            public interface IStore;
-
-            public sealed class MemoryStore : IStore;
-
-            public interface ICache;
-
-            public sealed class MemoryCache : ICache;
-
-            [Singleton]
-            public sealed class Component(IClock clock, ITimer timer, IStore store, ICache cache);
-
-            public static class Setup
-            {
-                public static void Configure(IServiceCollection services)
-                {
-                    services.AddSingleton<IClock>(static _ => new SystemClock());
-                    services.Add(ServiceDescriptor.Describe(typeof(ITimer), typeof(SystemTimer), ServiceLifetime.Singleton));
-                    services.Add(new ServiceDescriptor(typeof(IStore), new MemoryStore()));
-                    services.AddSingleton(typeof(ICache), new MemoryCache());
-                }
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
-    }
-
-    [Theory]
-    [InlineData("services.Add(new(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
-    [InlineData("services.TryAdd(new ServiceDescriptor(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
-    [InlineData("services.TryAddEnumerable(new ServiceDescriptor(typeof(IService), typeof(Service), ServiceLifetime.Singleton));")]
-    [InlineData("services.Add(new(typeof(IService), new Service()));")]
-    [InlineData("services.Add(new(typeof(IService), static _ => new Service(), ServiceLifetime.Singleton));")]
-    public void Btdi0302DescriptorRegistrationEmitsNoDiagnostic(string registration)
-    {
-        var problems = GeneratorTestHelper.GetProblemIds(
-            $$"""
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection.Extensions;
-
-            namespace Demo;
-
-            public interface IService;
-
-            public sealed class Service : IService;
-
-            [Singleton]
-            public sealed class Component(IService service);
-
-            public static class Setup
-            {
-                public static void Configure(IServiceCollection services)
-                {
-                    {{registration}}
-                }
-            }
-            """);
-
-        Assert.Empty(problems);
-    }
-
-    [Theory]
-    [InlineData("private sealed class Impl : IService;")]
-    [InlineData("public sealed class Impl : IService { public Impl(int value = 0) { _ = value; } }")]
-    public void Btdi0302RegistrationWithoutGeneratedFactoryEmitsNoDiagnostic(string declaration)
-    {
-        // Arrange
-        var source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IService;
-
-            [Singleton]
-            public sealed class Component(IService service);
-
-            public static class Setup
-            {
-                public static void Configure(IServiceCollection services) => services.AddSingleton<IService, Impl>();
-
-            """ + declaration + """
-
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
-    }
-
-    [Fact]
-    public void Btdi0302TypeMadeByAnotherGeneratorEmitsNoDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IKnown;
-
-            public sealed class Box<T>;
-
-            [Singleton]
-            public sealed class Component(Box<Made> value, Box<IKnown> known)
-            {
-                [Inject]
-                public Box<Made?[]> Value { get; set; } = default!;
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithGeneratedSource("namespace Demo; public sealed class Made;").Run(source);
-
-        // Assert
-        Assert.Contains("[Demo.Box<global::Demo.IKnown>]", Assert.Single(result.Problems).GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Btdi0302DefaultValueParameterEmitsNoDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IOptionalThing;
-
-            [Singleton]
-            public sealed class UsesOptional(IOptionalThing? thing = null)
-            {
-                public IOptionalThing? Thing { get; } = thing;
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
-    }
-
-    [Fact]
-    public void Btdi0302TupleElementNamesEmitNoDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IHandler<T>;
-
-            [Singleton(As = typeof(IHandler<(int, string)>))]
-            public sealed class TupleHandler : IHandler<(int, string)>;
-
-            [Singleton]
-            public sealed class UsesTupleHandler(IHandler<(int Id, string Name)> handler);
-
-            public interface IRepository<T>;
-
-            public sealed class Repository<T> : IRepository<T>;
-
-            [Singleton]
-            public sealed class UsesTupleRepository(IRepository<(int, string)> repository);
-
-            public static class Setup
-            {
-                public static void Configure(IServiceCollection services)
-                {
-                    services.AddTransient(typeof(IRepository<>), typeof(Repository<>));
-                }
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
-        Assert.Contains("typeof(global::Demo.Repository<global::System.ValueTuple<int, string>>)", result.GeneratedSource("GeneratedComponents.g.cs"), StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("IStore<(int Id, string Name)>", "IStore<(int, string)>")]
-    [InlineData("IStore<int?>", "IStore<int?>")]
-    [InlineData("IStore<string?>", "IStore<string>")]
-    [InlineData("IStore<string[]?[]>", "IStore<string[][]>")]
-    [InlineData("IStore<string[]?[,]>", "IStore<string[,][]>")]
-    [InlineData("IStore<Dictionary<string, int?>?>", "IStore<Dictionary<string, int?>>")]
-    [InlineData("Box<string?>.INested", "Box<string>.INested")]
-    public void Btdi0302ForwardedInterfaceOfSameTypeEmitsNoDiagnostic(string forwarded, string required)
-    {
-        // Arrange
-        var source = $$"""
-            using System.Collections.Generic;
-
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IStore<T>;
-
-            public static class Box<T>
-            {
-                public interface INested;
-            }
-
-            [Singleton(WithInterfaces = true)]
-            public sealed class Store : {{forwarded}};
-
-            [Singleton]
-            public sealed class UsesStore({{required}} store);
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
-
-        // Assert
-        Assert.Empty(result.Problems);
-    }
-
-    [Fact]
-    public void Btdi0302SameDiagnosticIsReportedOnce()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IA;
-
-            public interface IB;
-
-            public sealed class NotRegistered;
-
-            [Singleton(As = typeof(IA))]
-            [Singleton(As = typeof(IB))]
-            public sealed class Multi(NotRegistered notRegistered) : IA, IB;
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Single(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0302");
-    }
-
-    [Theory]
-    [InlineData("As = typeof(IFirst)", "As = typeof(ISecond)")]
-    [InlineData("As = typeof(ISecond)", "As = typeof(IFirst)")]
-    [InlineData("WithInterfaces = false", "WithInterfaces = true")]
-    [InlineData("WithInterfaces = true", "WithInterfaces = false")]
-    public void Btdi0302ServiceOfEachPatternEmitsNoDiagnostic(string first, string second)
-    {
-        var problems = GeneratorTestHelper.GetProblemIds(
-            $$"""
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IFirst;
-
-            public interface ISecond;
-
-            public sealed class FooService : IFirst, ISecond;
-
-            [Singleton]
-            public sealed class Component(IFirst first, ISecond second);
-
-            public static partial class Registrations
-            {
-                [ComponentRegistration(Lifetime.Singleton, "Service$", {{first}})]
-                [ComponentRegistration(Lifetime.Singleton, "^Foo", {{second}})]
-                public static partial IServiceCollection AddServices(this IServiceCollection services);
-            }
-            """);
-
-        Assert.Empty(problems);
-    }
-
-    [Theory]
-    [InlineData("Singleton", "Scoped", "BTDI0303", "BTDI0303")]
-    [InlineData("Scoped", "Singleton")]
-    public void Btdi0303LifetimeOfLaterPatternIsUsed(string first, string second, params string[] expected)
-    {
-        var problems = GeneratorTestHelper.GetProblemIds(
-            $$"""
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IService;
-
-            public sealed class FooService : IService;
-
-            [Singleton]
-            public sealed class Component(IService service, FooService implementation);
-
-            public static partial class Registrations
-            {
-                [ComponentRegistration(Lifetime.{{first}}, "Service$", WithInterfaces = true)]
-                [ComponentRegistration(Lifetime.{{second}}, "^Foo")]
-                public static partial IServiceCollection AddServices(this IServiceCollection services);
-            }
-            """);
-
-        Assert.Equal(expected, problems);
-    }
-
-    [Fact]
-    public void Btdi0303CaptiveDependencyEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            [Scoped]
-            public sealed class ScopedDependency;
-
-            [Singleton]
-            public sealed class SingletonComponent(ScopedDependency dependency);
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0303");
-    }
-
-    [Theory]
-    [InlineData("services.AddSingleton<Target>(); services.TryAddScoped<Target>();", false)]
-    [InlineData("services.TryAddScoped<Target>(); services.AddSingleton<Target>();", false)]
-    [InlineData("services.AddScoped<Target>(); services.TryAddSingleton<Target>();", true)]
-    [InlineData("services.TryAddScoped<Target>();", true)]
-    [InlineData("services.AddScoped<Target>(); services.Replace(ServiceDescriptor.Singleton<Target, Target>());", false)]
-    [InlineData("services.AddSingleton<Target>(); services.Replace(ServiceDescriptor.Scoped<Target, Target>());", true)]
-    [InlineData("services.Replace(ServiceDescriptor.Singleton<Target, Target>());", false)]
-    public void Btdi0303LifetimeOfUsedRegistrationIsUsed(string registration, bool isReported)
-    {
-        // Arrange
-        var source = $$"""
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection.Extensions;
-
-            namespace Demo;
-
-            public sealed class Target;
-
-            [Singleton]
-            public sealed class Component(Target target)
-            {
-                public Target Target { get; } = target;
-            }
-
-            public static class Registrations
-            {
-                public static void Register(IServiceCollection services)
-                {
-                    {{registration}}
-                }
-            }
-            """;
-
-        // Act
-        var problems = GeneratorTestHelper.GetProblemIds(source);
-
-        // Assert
-        Assert.Equal(isReported ? ["BTDI0303"] : [], problems);
-    }
-
-    [Theory]
-    [InlineData("WithInterfaces = true", "services.AddClock().Replace(ServiceDescriptor.Singleton<IClock, FakeClock>());", false)]
-    [InlineData("As = typeof(IClock)", "services.AddClock().Replace(ServiceDescriptor.Singleton<IClock, FakeClock>());", false)]
-    [InlineData("As = typeof(IClock)", "services.AddClock(); services.Replace(new(typeof(IClock), typeof(FakeClock), ServiceLifetime.Singleton));", false)]
-    [InlineData("WithInterfaces = true", "services.AddClock().Replace(ServiceDescriptor.Scoped<IClock, FakeClock>());", true)]
-    [InlineData("As = typeof(IClock)", "services.AddClock().Replace(ServiceDescriptor.Singleton<IOther, Other>());", true)]
-    [InlineData("As = typeof(IClock)", "services.AddClock();", true)]
-    public void Btdi0303ReplacedConventionRegistrationIsNotUsed(string option, string registration, bool isReported)
-    {
-        // Arrange
-        var source = $$"""
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection.Extensions;
-
-            namespace Demo;
-
-            public interface IOther;
-
-            public sealed class Other : IOther;
-
-            public interface IClock;
-
-            public sealed class SystemClock : IClock;
-
-            public sealed class FakeClock : IClock;
-
-            [Singleton]
-            public sealed class Component(IClock clock);
-
-            public static partial class Registrations
-            {
-                [ComponentRegistration(Lifetime.Scoped, "^SystemClock$", {{option}})]
-                public static partial IServiceCollection AddClock(this IServiceCollection services);
-
-                public static void Register(IServiceCollection services)
-                {
-                    {{registration}}
-                }
-            }
-            """;
-
-        // Act
-        var problems = GeneratorTestHelper.GetProblemIds(source);
-
-        // Assert
-        Assert.Equal(isReported ? ["BTDI0303"] : [], problems);
-    }
-
-    [Fact]
-    public void Btdi0303KeyedRegistrationEmitsNoDiagnostic()
-    {
-        // Arrange: the non-keyed IDependency is a singleton, and the later keyed scoped registration must not override it
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IDependency;
-
-            public sealed class SingletonDependency : IDependency;
-
-            public sealed class ScopedDependency : IDependency;
-
-            [Singleton]
-            public sealed class Component(IDependency dependency);
-
-            public static class Registrations
-            {
-                public static void Register(IServiceCollection services)
-                {
-                    services.AddSingleton<IDependency, SingletonDependency>();
-                    services.AddKeyedScoped<IDependency, ScopedDependency>("key");
-                }
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.DoesNotContain(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0303");
-    }
-
-    [Fact]
-    public void Btdi0303FactoryRegistrationLifetimeEmitsDiagnostic()
-    {
-        // Arrange
-        const string source = """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IContext;
-
-            public sealed class Context : IContext;
-
-            [Singleton]
-            public sealed class Component(IContext context);
-
-            public static class Setup
-            {
-                public static void Configure(IServiceCollection services)
-                {
-                    services.Add(ServiceDescriptor.Describe(typeof(IContext), static _ => new Context(), ServiceLifetime.Scoped));
-                }
-            }
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().Run(source);
-
-        // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0303");
-    }
-
     // ------------------------------------------------------------
     // Generation limit (04xx)
     // ------------------------------------------------------------
 
+    [Theory]
+    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddSingleton<IService, Hidden>(); private sealed class Hidden : IService; }")]
+    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddKeyedSingleton<IService, Hidden>(\"key\"); private sealed class Hidden : IService; }")]
+    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IService), typeof(Hidden)); private sealed class Hidden : IService; }")]
+    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.Add(ServiceDescriptor.Singleton<IService, Hidden>()); private sealed class Hidden : IService; }")]
+    [InlineData("public static class Setup { public static void Create(ITypeActivator activator) => _ = activator.Activate<Hidden>(); private sealed class Hidden; }")]
+    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddSingleton<IService, FileLocal>(); } file sealed class FileLocal : IService;")]
+    [InlineData("public sealed class Outer<T> { public static void Configure(IServiceCollection services) => services.AddSingleton<Inner>(); public sealed class Inner; }")]
+    public void Btdi0401ImplementationNotReferableEmitsDiagnostic(string declaration)
+    {
+        var problems = GeneratorTestHelper.GetProblemIds(
+            """
+            using BunnyTail.DependencyInjection;
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            """ + declaration);
+
+        Assert.Equal(["BTDI0401"], problems);
+    }
+
     [Fact]
-    public void Btdi0401ValueTypeRuntimeGenericEmitsDiagnostic()
+    public void Btdi0401InternalImplementationEmitsNoDiagnostic()
+    {
+        var problems = GeneratorTestHelper.GetProblemIds(
+            """
+            using Microsoft.Extensions.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            public static class Setup
+            {
+                public static void Configure(IServiceCollection services) => services.AddSingleton<IService, Hidden>();
+
+                internal sealed class Hidden : IService;
+            }
+            """);
+
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void Btdi0402ValueTypeRuntimeGenericEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -1899,7 +1945,7 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        var diagnostics = result.Diagnostics(["BTDI"]).Where(static x => x.Id == "BTDI0401").ToArray();
+        var diagnostics = result.Diagnostics(["BTDI"]).Where(static x => x.Id == "BTDI0402").ToArray();
         Assert.Single(diagnostics);
         Assert.Contains("Repository<int>", diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         Assert.Equal("IRepository<int> intRepository", source.Substring(diagnostics[0].Location.SourceSpan.Start, diagnostics[0].Location.SourceSpan.Length));
@@ -1914,7 +1960,7 @@ public sealed class DiagnosticTests
     [InlineData("public class Arg { public required int X { get; set; } }", "new()", false)]
     [InlineData("public struct Arg { public int X { get; set; } }", "new()", false)]
     [InlineData("public struct Arg;", "class", false)]
-    public void Btdi0401ValueTypeThatOnlyRuntimeAcceptsEmitsDiagnostic(string declaration, string constraint, bool isReported)
+    public void Btdi0402ValueTypeThatOnlyRuntimeAcceptsEmitsDiagnostic(string declaration, string constraint, bool isReported)
     {
         var problems = GeneratorTestHelper.GetProblemIds(
             $$"""
@@ -1943,13 +1989,13 @@ public sealed class DiagnosticTests
             }
             """);
 
-        Assert.Equal(isReported ? ["BTDI0401"] : [], problems);
+        Assert.Equal(isReported ? ["BTDI0402"] : [], problems);
     }
 
     [Theory]
-    [InlineData("public struct Arg;", "BTDI0401")]
+    [InlineData("public struct Arg;", "BTDI0402")]
     [InlineData("public class Arg;")]
-    public void Btdi0401ConstraintOfUnreferencedAssemblyEmitsDiagnosticForValueType(string declaration, params string[] expected)
+    public void Btdi0402ConstraintOfUnreferencedAssemblyEmitsDiagnosticForValueType(string declaration, params string[] expected)
     {
         // Arrange
         var missing = new GeneratorTestRunner()
@@ -1986,52 +2032,6 @@ public sealed class DiagnosticTests
         Assert.Equal(expected, problems.Select(static x => x.Id));
     }
 
-    [Theory]
-    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddSingleton<IService, Hidden>(); private sealed class Hidden : IService; }")]
-    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddKeyedSingleton<IService, Hidden>(\"key\"); private sealed class Hidden : IService; }")]
-    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddTransient(typeof(IService), typeof(Hidden)); private sealed class Hidden : IService; }")]
-    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.Add(ServiceDescriptor.Singleton<IService, Hidden>()); private sealed class Hidden : IService; }")]
-    [InlineData("public static class Setup { public static void Create(ITypeActivator activator) => _ = activator.Activate<Hidden>(); private sealed class Hidden; }")]
-    [InlineData("public static class Setup { public static void Configure(IServiceCollection services) => services.AddSingleton<IService, FileLocal>(); } file sealed class FileLocal : IService;")]
-    [InlineData("public sealed class Outer<T> { public static void Configure(IServiceCollection services) => services.AddSingleton<Inner>(); public sealed class Inner; }")]
-    public void Btdi0402ImplementationNotReferableEmitsDiagnostic(string declaration)
-    {
-        var problems = GeneratorTestHelper.GetProblemIds(
-            """
-            using BunnyTail.DependencyInjection;
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IService;
-
-            """ + declaration);
-
-        Assert.Equal(["BTDI0402"], problems);
-    }
-
-    [Fact]
-    public void Btdi0402InternalImplementationEmitsNoDiagnostic()
-    {
-        var problems = GeneratorTestHelper.GetProblemIds(
-            """
-            using Microsoft.Extensions.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IService;
-
-            public static class Setup
-            {
-                public static void Configure(IServiceCollection services) => services.AddSingleton<IService, Hidden>();
-
-                internal sealed class Hidden : IService;
-            }
-            """);
-
-        Assert.Empty(problems);
-    }
-
     // ------------------------------------------------------------
     // Reporting
     // ------------------------------------------------------------
@@ -2056,7 +2056,7 @@ public sealed class DiagnosticTests
         var diagnostics = GeneratorTestHelper.CreateRunner().Run(source).Diagnostics(["BTDI"]);
 
         // Assert
-        var diagnostic = Assert.Single(diagnostics, static x => x.Id == "BTDI0301");
+        var diagnostic = Assert.Single(diagnostics, static x => x.Id == "BTDI0303");
         Assert.True(diagnostic.Location.IsInSource);
     }
 

@@ -44,14 +44,13 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor HintNameCollision { get; } = new(
+    public static DiagnosticDescriptor InterfaceNotReferable { get; } = new(
         id: "BTDI0005",
-        title: "Class name differs only in case",
-        messageFormat: "Class name differs only in case from another class, and its registration methods are not generated. class=[{0}], other=[{1}]",
+        title: "Interface not referable",
+        messageFormat: "Interface cannot be referred to from the generated code, and is not registered. interface=[{0}], type=[{1}]",
         category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        customTags: DiagnosticTags.NotSuppressible);
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
 
     public static DiagnosticDescriptor InvalidPattern { get; } = new(
         id: "BTDI0006",
@@ -77,18 +76,19 @@ internal static class Diagnostics
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
-    public static DiagnosticDescriptor InvalidGenerateComponentFactoryTarget { get; } = new(
+    public static DiagnosticDescriptor HintNameCollision { get; } = new(
         id: "BTDI0009",
+        title: "Class name differs only in case",
+        messageFormat: "Class name differs only in case from another class, and its registration methods are not generated. class=[{0}], other=[{1}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        customTags: DiagnosticTags.NotSuppressible);
+
+    public static DiagnosticDescriptor InvalidGenerateComponentFactoryTarget { get; } = new(
+        id: "BTDI0010",
         title: "Invalid GenerateComponentFactory target",
         messageFormat: "Type must be a public concrete class with a usable public constructor. type=[{0}]",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true);
-
-    public static DiagnosticDescriptor InterfaceNotReferable { get; } = new(
-        id: "BTDI0010",
-        title: "Interface not referable",
-        messageFormat: "Interface cannot be referred to from the generated code, and is not registered. interface=[{0}], type=[{1}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -121,8 +121,16 @@ internal static class Diagnostics
 
     // Component factory (02xx)
 
-    public static DiagnosticDescriptor InvalidPostConstruct { get; } = new(
+    public static DiagnosticDescriptor AmbiguousConstructor { get; } = new(
         id: "BTDI0201",
+        title: "Ambiguous constructor",
+        messageFormat: "Maximum parameter count is not unique, so the runtime path selects the constructor. type=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static DiagnosticDescriptor InvalidPostConstruct { get; } = new(
+        id: "BTDI0202",
         title: "Invalid PostConstruct method",
         messageFormat: "Method must be public parameterless void. type=[{1}] method=[{0}]",
         category: "Usage",
@@ -131,7 +139,7 @@ internal static class Diagnostics
         customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor ConflictingPostConstruct { get; } = new(
-        id: "BTDI0202",
+        id: "BTDI0203",
         title: "Conflicting PostConstruct specifications",
         messageFormat: "PostConstruct specifications conflict. type=[{0}]",
         category: "Usage",
@@ -140,7 +148,7 @@ internal static class Diagnostics
         customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor InvalidInjectProperty { get; } = new(
-        id: "BTDI0203",
+        id: "BTDI0204",
         title: "Invalid Inject property",
         messageFormat: "[Inject] property must have a public setter. type=[{1}] property=[{0}]",
         category: "Usage",
@@ -148,26 +156,10 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor AmbiguousConstructor { get; } = new(
-        id: "BTDI0204",
-        title: "Ambiguous constructor",
-        messageFormat: "Maximum parameter count is not unique, so the runtime path selects the constructor. type=[{0}]",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true);
-
     // Dependency graph (03xx)
 
-    public static DiagnosticDescriptor CircularDependency { get; } = new(
-        id: "BTDI0301",
-        title: "Circular dependency",
-        messageFormat: "Dependency chain forms a cycle. chain=[{0}]",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Warning,
-        isEnabledByDefault: true);
-
     public static DiagnosticDescriptor UnresolvedDependency { get; } = new(
-        id: "BTDI0302",
+        id: "BTDI0301",
         title: "Unresolved dependency",
         messageFormat: "Dependency is not resolvable. type=[{1}] dependency=[{0}]",
         category: "Usage",
@@ -175,27 +167,35 @@ internal static class Diagnostics
         isEnabledByDefault: true);
 
     public static DiagnosticDescriptor CaptiveDependency { get; } = new(
-        id: "BTDI0303",
+        id: "BTDI0302",
         title: "Captive dependency",
         messageFormat: "Singleton depends on scoped service. type=[{0}] dependency=[{1}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
-    // Generation limit (04xx)
-
-    public static DiagnosticDescriptor ValueTypeRuntimeGeneric { get; } = new(
-        id: "BTDI0401",
-        title: "Value type generic on runtime path",
-        messageFormat: "Value type generic has no factory. type=[{0}]",
+    public static DiagnosticDescriptor CircularDependency { get; } = new(
+        id: "BTDI0303",
+        title: "Circular dependency",
+        messageFormat: "Dependency chain forms a cycle. chain=[{0}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    // Generation limit (04xx)
+
     public static DiagnosticDescriptor ImplementationNotReferable { get; } = new(
-        id: "BTDI0402",
+        id: "BTDI0401",
         title: "Implementation not referable",
         messageFormat: "Implementation cannot be referred to from the generated code, so it resolves through the runtime path. type=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static DiagnosticDescriptor ValueTypeRuntimeGeneric { get; } = new(
+        id: "BTDI0402",
+        title: "Value type generic on runtime path",
+        messageFormat: "Value type generic has no factory. type=[{0}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);

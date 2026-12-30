@@ -1360,7 +1360,7 @@ public sealed class GeneratedCodeTests
     {
         // Arrange
         const string source = """
-            #pragma warning disable BTDI0402
+            #pragma warning disable BTDI0401
             using BunnyTail.DependencyInjection;
             using Microsoft.Extensions.DependencyInjection;
 
