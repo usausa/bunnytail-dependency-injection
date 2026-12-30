@@ -26,8 +26,17 @@ internal static class Diagnostics
         isEnabledByDefault: true,
         customTags: DiagnosticTags.NotSuppressible);
 
-    public static DiagnosticDescriptor UndefinedEnumValue { get; } = new(
+    public static DiagnosticDescriptor ComponentMissingPublicConstructor { get; } = new(
         id: "BTDI0003",
+        title: "Component missing public constructor",
+        messageFormat: "Component has no public constructor, and is not registered. type=[{0}]",
+        category: "Usage",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        customTags: DiagnosticTags.NotSuppressible);
+
+    public static DiagnosticDescriptor UndefinedEnumValue { get; } = new(
+        id: "BTDI0004",
         title: "Undefined enum value",
         messageFormat: "Attribute argument is not a defined value. argument=[{0}], value=[{1}]",
         category: "Usage",
@@ -36,7 +45,7 @@ internal static class Diagnostics
         customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor HintNameCollision { get; } = new(
-        id: "BTDI0004",
+        id: "BTDI0005",
         title: "Class name differs only in case",
         messageFormat: "Class name differs only in case from another class, and its registration methods are not generated. class=[{0}], other=[{1}]",
         category: "Usage",
@@ -45,7 +54,7 @@ internal static class Diagnostics
         customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor InvalidPattern { get; } = new(
-        id: "BTDI0005",
+        id: "BTDI0006",
         title: "Invalid registration pattern",
         messageFormat: "Pattern is not a valid regex. pattern=[{0}]",
         category: "Usage",
@@ -53,7 +62,7 @@ internal static class Diagnostics
         isEnabledByDefault: true);
 
     public static DiagnosticDescriptor AssemblyNotFound { get; } = new(
-        id: "BTDI0006",
+        id: "BTDI0007",
         title: "Referenced assembly not found",
         messageFormat: "[ComponentRegistration] assembly is not referenced. assembly=[{0}]",
         category: "Usage",
@@ -61,7 +70,7 @@ internal static class Diagnostics
         isEnabledByDefault: true);
 
     public static DiagnosticDescriptor ConflictingInterfaceDelegate { get; } = new(
-        id: "BTDI0007",
+        id: "BTDI0008",
         title: "Conflicting interface delegate",
         messageFormat: "As and WithInterfaces conflict. type=[{0}]",
         category: "Usage",
@@ -69,21 +78,12 @@ internal static class Diagnostics
         isEnabledByDefault: true);
 
     public static DiagnosticDescriptor InvalidGenerateComponentFactoryTarget { get; } = new(
-        id: "BTDI0008",
+        id: "BTDI0009",
         title: "Invalid GenerateComponentFactory target",
         messageFormat: "Type must be a public concrete class with a usable public constructor. type=[{0}]",
         category: "Usage",
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
-
-    public static DiagnosticDescriptor ComponentMissingPublicConstructor { get; } = new(
-        id: "BTDI0009",
-        title: "Component missing public constructor",
-        messageFormat: "Component has no public constructor, and is not registered. type=[{0}]",
-        category: "Usage",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true,
-        customTags: DiagnosticTags.NotSuppressible);
 
     public static DiagnosticDescriptor InterfaceNotReferable { get; } = new(
         id: "BTDI0010",

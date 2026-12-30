@@ -212,6 +212,56 @@ public sealed class StandardCompatibilityTests
         Assert.Equal(DayOfWeek.Monday, provider.GetRequiredService<NullableEnumDefaultConsumer>().Value);
     }
 
+    public sealed class DynamicConsumer(dynamic value, [FromKeyedServices("key")] dynamic keyed, IList<dynamic> values)
+    {
+        public object Value { get; } = value;
+
+        public object Keyed { get; } = keyed;
+
+        public object Values { get; } = values;
+    }
+
+    public sealed class DynamicDefaultConsumer(dynamic? value = null)
+    {
+        public object? Value { get; } = value;
+    }
+
+    public sealed class DynamicPropertyConsumer
+    {
+        [Inject]
+        public dynamic Value { get; set; } = default!;
+    }
+
+    [Fact]
+    public void DynamicDependencyIsResolvedAsObject()
+    {
+        // Arrange
+        var value = new object();
+        var keyed = new object();
+        var values = new List<object>();
+        IServiceCollection services = new ServiceCollection();
+        services.AddSingleton(value);
+        services.AddKeyedSingleton("key", keyed);
+        services.AddSingleton<IList<object>>(values);
+        services.AddTransient<DynamicConsumer>();
+        services.AddTransient<DynamicDefaultConsumer>();
+        services.AddTransient<DynamicPropertyConsumer>();
+        using var standard = services.BuildServiceProvider();
+        using var provider = services.BuildGeneratedServiceProvider();
+
+        // Act & Assert
+        foreach (var consumer in new[] { standard.GetRequiredService<DynamicConsumer>(), provider.GetRequiredService<DynamicConsumer>() })
+        {
+            Assert.Same(value, consumer.Value);
+            Assert.Same(keyed, consumer.Keyed);
+            Assert.Same(values, consumer.Values);
+        }
+
+        Assert.Same(value, standard.GetRequiredService<DynamicDefaultConsumer>().Value);
+        Assert.Same(value, provider.GetRequiredService<DynamicDefaultConsumer>().Value);
+        Assert.Same(value, (object)provider.GetRequiredService<DynamicPropertyConsumer>().Value);
+    }
+
     [Fact]
     public void NullFromFactoryIsPassedToInjectProperty()
     {

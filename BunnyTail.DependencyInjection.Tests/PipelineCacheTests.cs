@@ -81,9 +81,9 @@ public sealed class PipelineCacheTests
     }
 
     [Theory]
-    [InlineData("BTDI0007", "[Singleton(As = typeof(IService), WithInterfaces = true)] public sealed class Service : IService;")]
-    [InlineData("BTDI0008", "[assembly: GenerateComponentFactory(typeof(IService))]")]
-    [InlineData("BTDI0009", "[Singleton] public sealed class Service { private Service() { } }")]
+    [InlineData("BTDI0008", "[Singleton(As = typeof(IService), WithInterfaces = true)] public sealed class Service : IService;")]
+    [InlineData("BTDI0009", "[assembly: GenerateComponentFactory(typeof(IService))]")]
+    [InlineData("BTDI0003", "[Singleton] public sealed class Service { private Service() { } }")]
     [InlineData("BTDI0010", "public static class Outer { private interface IHidden; [Singleton(WithInterfaces = true)] public sealed class Service : IHidden; }")]
     [InlineData("BTDI0010", "public static class Outer { private interface IHidden; public sealed class FooService : IHidden; } public static partial class Registrations { [ComponentRegistration(Lifetime.Singleton, \"Service$\", WithInterfaces = true)] public static partial IServiceCollection AddServices(this IServiceCollection services); }")]
     [InlineData("BTDI0102", "public static partial class Registrations { [ComponentRegistration(Lifetime.Singleton, \"Missing$\")] public static partial IServiceCollection AddServices(this IServiceCollection services); }")]

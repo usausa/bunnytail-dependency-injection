@@ -935,10 +935,17 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         return (type is null) || type.CanBeNamedWithin(compilation.Assembly, compilation) ? key.ToCSharpExpression() : null;
     }
 
-    private static string? SelectTypeOfExpression(ITypeSymbol type) =>
-        (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) && (nullable.TypeArguments[0].TypeKind == TypeKind.Error)
+    private static string? SelectTypeOfExpression(ITypeSymbol type)
+    {
+        if (type.TypeKind == TypeKind.Dynamic)
+        {
+            return "typeof(object)";
+        }
+
+        return (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) && (nullable.TypeArguments[0].TypeKind == TypeKind.Error)
             ? type.ToTypeOfExpression()
             : null;
+    }
 
     // [Inject(Key = ...)] のキーリテラルを取り出す (未指定または null なら非 keyed 解決)
     // Extracts the key literal of [Inject(Key = ...)] (unspecified or null resolves non-keyed).
@@ -3593,10 +3600,10 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
     // 外部アセンブリの候補走査。要求されたアセンブリだけを歩き、名前と名前空間で絞ってから
     // FactoryModel を構築する (シンボル解析は一致した型のみ)。不正な正規表現はここでは無視し、
-    // 診断は Execute 側の BTDI0005 が報告する
+    // 診断は Execute 側の BTDI0006 が報告する
     // Candidate scan of external assemblies. Only requested assemblies are walked, and names and namespaces are
     // filtered before FactoryModel construction (symbol analysis touches matched types only). Invalid regexes are
-    // ignored here; BTDI0005 in Execute reports them.
+    // ignored here; BTDI0006 in Execute reports them.
     // TODO
     private static ExternalScanResult CollectExternalCandidates(EquatableArray<ExternalRequest> requests, Compilation compilation, CancellationToken token)
     {

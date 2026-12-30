@@ -62,8 +62,70 @@ public sealed class DiagnosticTests
         Assert.Equal(["BTDI0002"], problems);
     }
 
+    [Theory]
+    [InlineData("[Singleton] public sealed class Component { private Component() { } }")]
+    [InlineData("[Singleton] public sealed class Component { internal Component() { } }")]
+    [InlineData("[Scoped] public class Component { protected Component() { } }")]
+    [InlineData("[Transient] public sealed record Component { private Component() { } }")]
+    [InlineData("[Singleton(As = typeof(IService))] public sealed class Component : IService { private Component(int id) { } }")]
+    [InlineData("[Singleton(Key = \"primary\", WithInterfaces = true)] public sealed class Component : IService { private Component() { } }")]
+    [InlineData("[Singleton] [Transient] public sealed class Component { private Component() { } }")]
+    public void Btdi0003ComponentWithoutPublicConstructorEmitsDiagnostic(string declaration)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            public interface IService;
+
+            [Singleton]
+            public sealed class Other;
+
+            {{declaration}}
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        var diagnostic = Assert.Single(result.Problems);
+        Assert.Equal("BTDI0003", diagnostic.Id);
+        Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+        Assert.Equal(declaration, diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(diagnostic.Location.SourceSpan));
+        Assert.Contains("type=[Demo.Component]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("AddSingleton<global::Demo.Other>(services)", result.AllGeneratedText, StringComparison.Ordinal);
+        Assert.DoesNotContain("global::Demo.Component", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("[Singleton] public sealed class Component { static Component() { } }")]
+    [InlineData("[Singleton] public record Component { protected Component(Component other) { } }")]
+    [InlineData("[Singleton] public sealed class Component(int retries = 3) { public int Retries => retries; }")]
+    [InlineData("[Singleton] public sealed class Component { private Component(int id) { } public Component() { } }")]
+    [InlineData("[Singleton] public sealed partial class Component { private Component(int id) { } } public sealed partial class Component { public Component() { } }")]
+    public void Btdi0003ComponentWithPublicConstructorEmitsNoDiagnostic(string declaration)
+    {
+        // Arrange
+        var source = $$"""
+            using BunnyTail.DependencyInjection;
+
+            namespace Demo;
+
+            {{declaration}}
+            """;
+
+        // Act
+        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
+
+        // Assert
+        Assert.Empty(result.Problems);
+        Assert.Contains("AddSingleton<global::Demo.Component>(services)", result.AllGeneratedText, StringComparison.Ordinal);
+    }
+
     [Fact]
-    public void Btdi0003UndefinedLifetimeEmitsDiagnostic()
+    public void Btdi0004UndefinedLifetimeEmitsDiagnostic()
     {
         var problems = GeneratorTestHelper.GetProblemIds(
             """
@@ -81,11 +143,11 @@ public sealed class DiagnosticTests
             }
             """);
 
-        Assert.Equal(["BTDI0003"], problems);
+        Assert.Equal(["BTDI0004"], problems);
     }
 
     [Fact]
-    public void Btdi0003UndefinedTrackingEmitsDiagnostic()
+    public void Btdi0004UndefinedTrackingEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -101,12 +163,12 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
 
         // Assert
-        Assert.Equal(["BTDI0003"], result.Problems.Select(static x => x.Id));
+        Assert.Equal(["BTDI0004"], result.Problems.Select(static x => x.Id));
         Assert.DoesNotContain("AddTransient<global::Demo.Tracked>", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Btdi0004ClassNamesDifferingOnlyInCaseEmitDiagnostic()
+    public void Btdi0005ClassNamesDifferingOnlyInCaseEmitDiagnostic()
     {
         // Arrange
         const string source = """
@@ -134,14 +196,14 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
 
         // Assert
-        var diagnostic = Assert.Single(result.Problems, static x => x.Id == "BTDI0004");
+        var diagnostic = Assert.Single(result.Problems, static x => x.Id == "BTDI0005");
         Assert.Contains("class=[Demo.Registrations], other=[Demo.RegistrationS]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
         Assert.DoesNotContain(result.Problems, static x => x.Id == "CS8785");
         Assert.Equal("Demo_RegistrationS.g.cs", Assert.Single(result.GeneratedSources.Keys, static x => x.StartsWith("Demo_Registration", StringComparison.OrdinalIgnoreCase)));
     }
 
     [Fact]
-    public void Btdi0005InvalidPatternEmitsDiagnostic()
+    public void Btdi0006InvalidPatternEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -161,11 +223,11 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0005");
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0006");
     }
 
     [Fact]
-    public void Btdi0006MissingAssemblyEmitsDiagnostic()
+    public void Btdi0007MissingAssemblyEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -186,11 +248,11 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0006");
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0007");
     }
 
     [Fact]
-    public void Btdi0007ConflictingInterfaceDelegateEmitsDiagnostic()
+    public void Btdi0008ConflictingInterfaceDelegateEmitsDiagnostic()
     {
         // Arrange
         const string source =
@@ -213,11 +275,11 @@ public sealed class DiagnosticTests
         var diagnostics = GeneratorTestHelper.CreateRunner().GetDiagnosticsAll(source);
 
         // Assert
-        Assert.Contains(diagnostics, static x => x.Id == "BTDI0007");
+        Assert.Contains(diagnostics, static x => x.Id == "BTDI0008");
     }
 
     [Fact]
-    public void Btdi0008InvalidGenerateComponentFactoryTargetEmitsDiagnostic()
+    public void Btdi0009InvalidGenerateComponentFactoryTargetEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -234,11 +296,11 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().Run(source);
 
         // Assert
-        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0008");
+        Assert.Contains(result.Diagnostics(["BTDI"]), static x => x.Id == "BTDI0009");
     }
 
     [Theory]
-    [InlineData("BTDI0008", "GenerateComponentFactory(typeof(Demo.NotConstructible))")]
+    [InlineData("BTDI0009", "GenerateComponentFactory(typeof(Demo.NotConstructible))")]
     [InlineData("BTDI0201", "GenerateComponentFactory(typeof(Demo.Component), PostConstruct = \"Missing\")")]
     public void GenerateComponentFactoryDiagnosticIsReportedAtAttribute(string id, string attribute)
     {
@@ -266,7 +328,7 @@ public sealed class DiagnosticTests
     [Theory]
     [InlineData("public Component([FromKeyedServices(Kind.B)] object value) { }")]
     [InlineData("[Inject(Key = Kind.B)] public object Value { get; set; } = default!;")]
-    public void Btdi0008TargetWithKeyThatCannotBeWrittenEmitsDiagnostic(string member)
+    public void Btdi0009TargetWithKeyThatCannotBeWrittenEmitsDiagnostic(string member)
     {
         // Arrange
         var source = $$"""
@@ -289,11 +351,11 @@ public sealed class DiagnosticTests
         var problems = GeneratorTestHelper.GetProblemIds(source);
 
         // Assert
-        Assert.Equal(["BTDI0008"], problems);
+        Assert.Equal(["BTDI0009"], problems);
     }
 
     [Fact]
-    public void Btdi0008TargetWithMissingTypeEmitsDiagnostic()
+    public void Btdi0009TargetWithMissingTypeEmitsDiagnostic()
     {
         // Arrange
         const string source = """
@@ -308,70 +370,8 @@ public sealed class DiagnosticTests
         var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").WithReference(library.CreateReference()).Run(source);
 
         // Assert
-        Assert.Equal(["BTDI0008"], result.Problems.Select(static x => x.Id));
+        Assert.Equal(["BTDI0009"], result.Problems.Select(static x => x.Id));
         Assert.DoesNotContain("Library.Component", result.AllGeneratedText, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("[Singleton] public sealed class Component { private Component() { } }")]
-    [InlineData("[Singleton] public sealed class Component { internal Component() { } }")]
-    [InlineData("[Scoped] public class Component { protected Component() { } }")]
-    [InlineData("[Transient] public sealed record Component { private Component() { } }")]
-    [InlineData("[Singleton(As = typeof(IService))] public sealed class Component : IService { private Component(int id) { } }")]
-    [InlineData("[Singleton(Key = \"primary\", WithInterfaces = true)] public sealed class Component : IService { private Component() { } }")]
-    [InlineData("[Singleton] [Transient] public sealed class Component { private Component() { } }")]
-    public void Btdi0009ComponentWithoutPublicConstructorEmitsDiagnostic(string declaration)
-    {
-        // Arrange
-        var source = $$"""
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            public interface IService;
-
-            [Singleton]
-            public sealed class Other;
-
-            {{declaration}}
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
-
-        // Assert
-        var diagnostic = Assert.Single(result.Problems);
-        Assert.Equal("BTDI0009", diagnostic.Id);
-        Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
-        Assert.Equal(declaration, diagnostic.Location.SourceTree!.GetText(TestContext.Current.CancellationToken).ToString(diagnostic.Location.SourceSpan));
-        Assert.Contains("type=[Demo.Component]", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        Assert.Contains("AddSingleton<global::Demo.Other>(services)", result.AllGeneratedText, StringComparison.Ordinal);
-        Assert.DoesNotContain("global::Demo.Component", result.AllGeneratedText, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("[Singleton] public sealed class Component { static Component() { } }")]
-    [InlineData("[Singleton] public record Component { protected Component(Component other) { } }")]
-    [InlineData("[Singleton] public sealed class Component(int retries = 3) { public int Retries => retries; }")]
-    [InlineData("[Singleton] public sealed class Component { private Component(int id) { } public Component() { } }")]
-    [InlineData("[Singleton] public sealed partial class Component { private Component(int id) { } } public sealed partial class Component { public Component() { } }")]
-    public void Btdi0009ComponentWithPublicConstructorEmitsNoDiagnostic(string declaration)
-    {
-        // Arrange
-        var source = $$"""
-            using BunnyTail.DependencyInjection;
-
-            namespace Demo;
-
-            {{declaration}}
-            """;
-
-        // Act
-        var result = GeneratorTestHelper.CreateRunner().WithAssemblyName("Demo").Run(source);
-
-        // Assert
-        Assert.Empty(result.Problems);
-        Assert.Contains("AddSingleton<global::Demo.Component>(services)", result.AllGeneratedText, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -515,7 +515,7 @@ public sealed class DiagnosticTests
     [Theory]
     [InlineData("WithInterfaces = false", "")]
     [InlineData("As = typeof(IService)", "")]
-    [InlineData("As = typeof(IService), WithInterfaces = true", "", "BTDI0007", "BTDI0007")]
+    [InlineData("As = typeof(IService), WithInterfaces = true", "", "BTDI0008", "BTDI0008")]
     [InlineData("WithInterfaces = true", "Demo.Outer.IHidden")]
     public void Btdi0010InterfaceNotForwardedEmitsNoDiagnostic(string options, string ignoreInterface, params string[] expected)
     {

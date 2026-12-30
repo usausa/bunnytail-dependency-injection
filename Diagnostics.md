@@ -6,13 +6,13 @@
 |---|---|---|---|
 | BTDI0001 | ❌ Error | `[ComponentRegistration]` method is not a static partial extension method with the required signature | Declare the method as `static partial`, take `IServiceCollection` as the first parameter, and return `IServiceCollection` |
 | BTDI0002 | ❌ Error | Component cannot be referred to from the generated code (`private` or `protected` nested, `file`-local, nested in a generic type, or marked `[Obsolete]` as an error), so it is not registered | Make the class accessible from the assembly and not nested in a generic type, or remove the lifetime attribute |
-| BTDI0003 | ❌ Error | `Lifetime` of `[ComponentRegistration]` or `Tracking` of `[Transient]` is a value the enum does not define (a cast number), so the registration is not generated | Use a defined value |
-| BTDI0004 | ❌ Error | The name of a class with `[ComponentRegistration]` methods differs only in case from another in the same namespace, so its methods are not generated (generated file names are compared ignoring case) | Rename one of the classes |
-| BTDI0005 | ⚠️ Warning | Registration pattern is not a valid regular expression | Fix the regular expression given as the registration pattern |
-| BTDI0006 | ⚠️ Warning | Assembly named on `[ComponentRegistration]` is not referenced by the project | Add a reference to the assembly, or remove the `Assembly` specification |
-| BTDI0007 | ⚠️ Warning | `As` and `WithInterfaces` are combined, so the interface delegate has no implementation registration to resolve | Specify either `As` or `WithInterfaces`, not both |
-| BTDI0008 | ⚠️ Warning | `[GenerateComponentFactory]` target is not a publicly accessible concrete class with a usable public constructor | Make the target a public concrete class and give it a usable public constructor |
-| BTDI0009 | ❌ Error | Component has no public constructor, so the container cannot create it and it is not registered | Add a public constructor, or remove the lifetime attribute |
+| BTDI0003 | ❌ Error | Component has no public constructor, so the container cannot create it and it is not registered | Add a public constructor, or remove the lifetime attribute |
+| BTDI0004 | ❌ Error | `Lifetime` of `[ComponentRegistration]` or `Tracking` of `[Transient]` is a value the enum does not define (a cast number), so the registration is not generated | Use a defined value |
+| BTDI0005 | ❌ Error | The name of a class with `[ComponentRegistration]` methods differs only in case from another in the same namespace, so its methods are not generated (generated file names are compared ignoring case) | Rename one of the classes |
+| BTDI0006 | ⚠️ Warning | Registration pattern is not a valid regular expression | Fix the regular expression given as the registration pattern |
+| BTDI0007 | ⚠️ Warning | Assembly named on `[ComponentRegistration]` is not referenced by the project | Add a reference to the assembly, or remove the `Assembly` specification |
+| BTDI0008 | ⚠️ Warning | `As` and `WithInterfaces` are combined, so the interface delegate has no implementation registration to resolve | Specify either `As` or `WithInterfaces`, not both |
+| BTDI0009 | ⚠️ Warning | `[GenerateComponentFactory]` target is not a publicly accessible concrete class with a usable public constructor | Make the target a public concrete class and give it a usable public constructor |
 | BTDI0010 | ⚠️ Warning | An interface to register by `WithInterfaces` cannot be referred to from the generated code (`private` or `protected` nested, `file`-local, `internal` to the referenced assembly, in an assembly that is not referenced, or marked `[Obsolete]` as an error), or uses such a type, so it is not registered | Make the interface accessible from the assembly, reference the assembly that contains it, or add it to the `DependencyInjectionIgnoreInterface` MSBuild property |
 
 ## Convention matching
