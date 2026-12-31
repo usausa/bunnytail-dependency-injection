@@ -1423,9 +1423,9 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
         }
 
         // ServiceDescriptor 引数形: Add / TryAdd / TryAddEnumerable(ServiceDescriptor.{Lifetime}<S, I>())。
-        // Describe や typeof 形の descriptor は lifetime が定数で読めないか稀なため対象外
+        // Describe・typeof 形・factory/instance 形の descriptor は、ファクトリを生成せず、登録があることだけを記録する
         // ServiceDescriptor argument shapes: Add / TryAdd / TryAddEnumerable(ServiceDescriptor.{Lifetime}<S, I>()).
-        // Describe and typeof shaped descriptors are excluded (the lifetime is not a readable constant, or they are rare).
+        // Describe, typeof and factory/instance shaped descriptors generate no factory and only record the registration.
         if (methodName is "Add" or "TryAdd" or "TryAddEnumerable" or "Replace")
         {
             if (containingType is not (ServiceDescriptorCollectionName or ServiceCollectionDescriptorExtensionsName))
@@ -3600,10 +3600,10 @@ public sealed class DependencyInjectionGenerator : IIncrementalGenerator
 
     // 外部アセンブリの候補走査。要求されたアセンブリだけを歩き、名前と名前空間で絞ってから
     // FactoryModel を構築する (シンボル解析は一致した型のみ)。不正な正規表現はここでは無視し、
-    // 診断は Execute 側の BTDI0006 が報告する
+    // 診断は Analyze 側の BTDI0006 が報告する
     // Candidate scan of external assemblies. Only requested assemblies are walked, and names and namespaces are
     // filtered before FactoryModel construction (symbol analysis touches matched types only). Invalid regexes are
-    // ignored here; BTDI0006 in Execute reports them.
+    // ignored here; BTDI0006 in Analyze reports them.
     // TODO
     private static ExternalScanResult CollectExternalCandidates(EquatableArray<ExternalRequest> requests, Compilation compilation, CancellationToken token)
     {
